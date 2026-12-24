@@ -770,253 +770,39 @@ class Hero(QWidget):
         painter.fillRect(rect, QBrush(grad))
 
     def paint_art(self, painter, rect):
-        """The banner's ground, drawn rather than photographed: gradients, paths and
-        low-opacity strokes, so there is no image file, no licence, and no seam at any
-        window size."""
-        art = HERO_ART
-        drawer = getattr(self, '_art_' + art, None)
-        if drawer is not None:
-            drawer(painter, rect)
-        else:
-            self._art_lattice(painter, rect)
+        """The banner's ground: one clean gradient from the identity colours.
 
-    def _art_lattice(self, painter, rect):
-        """A warm bloom off centre, under a fine mashrabiya lattice in rose hairlines."""
+        No image, no pattern, no bokeh: the logo needs a quiet field behind it, and a
+        field mixed from BRAND_DEEP and WARM can never be a colour the rest of the app
+        does not use. The stops follow the palette, so a new identity repaints it.
+        """
         width, height = rect.width(), rect.height()
-        base = QLinearGradient(0, 0, 0, height)
-        base.setColorAt(0.0, QColor('#2E0D1C'))
-        base.setColorAt(0.45, QColor('#1E0A15'))
-        base.setColorAt(1.0, QColor('#16070F'))
+        if self.light:
+            # the same clean field in daylight: cream to white, so the maroon lockup
+            # keeps the contrast it was drawn for
+            base = QLinearGradient(0, 0, width * 0.30, height)
+            base.setColorAt(0.0, QColor(theme.mix(theme.CREAM, '#FFFFFF', 0.55)))
+            base.setColorAt(0.50, QColor(theme.mix(theme.CREAM, '#FFFFFF', 0.20)))
+            base.setColorAt(1.0, QColor(theme.mix(theme.CREAM, theme.WARM, 0.28)))
+            painter.fillRect(rect, QBrush(base))
+            bloom = QRadialGradient(QPointF(width * 0.5, height * 0.40), width * 0.48)
+            bloom.setColorAt(0.0, QColor(255, 255, 255, 200))
+            bloom.setColorAt(0.60, QColor(255, 255, 255, 96))
+            bloom.setColorAt(1.0, QColor(255, 255, 255, 0))
+            painter.fillRect(rect, QBrush(bloom))
+            return
+        base = QLinearGradient(0, 0, width * 0.30, height)
+        base.setColorAt(0.0, QColor(theme.mix(theme.BRAND_DEEP, theme.WARM, 0.09)))
+        base.setColorAt(0.50, QColor(theme.BRAND_DEEP))
+        base.setColorAt(1.0, QColor(theme.mix(theme.BRAND_DEEP, '#000000', 0.35)))
         painter.fillRect(rect, QBrush(base))
 
-        bloom = QRadialGradient(QPointF(width * 0.70, height * 0.34), width * 0.62)
-        bloom.setColorAt(0.0, QColor(122, 26, 60, 210))
-        bloom.setColorAt(0.30, QColor(104, 22, 52, 150))
-        bloom.setColorAt(0.60, QColor(74, 16, 39, 80))
-        bloom.setColorAt(1.0, QColor(58, 12, 30, 0))
+        # one soft maroon bloom behind the lockup, so the white artwork sits in light
+        bloom = QRadialGradient(QPointF(width * 0.5, height * 0.40), width * 0.48)
+        bloom.setColorAt(0.0, QColor(theme.mix(theme.BRAND, '#000000', 0.18)))
+        bloom.setColorAt(0.60, QColor(theme.mix(theme.BRAND, theme.BRAND_DEEP, 0.55)))
+        bloom.setColorAt(1.0, QColor(theme.BRAND_DEEP))
         painter.fillRect(rect, QBrush(bloom))
-
-        step = 44.0
-        hair = QColor(161, 90, 112, 11)
-        near = QColor(198, 128, 148, 21)
-        painter.setBrush(Qt.NoBrush)
-        cols = int(width / step) + 2
-        rows = int(height / step) + 2
-        focus = QPointF(width * 0.70, height * 0.34)
-        for row in range(rows):
-            for col in range(cols):
-                cx = col * step + (step / 2 if row % 2 else 0.0)
-                cy = row * step * 0.92 + step / 2
-                dx, dy = cx - focus.x(), cy - focus.y()
-                reach = (dx * dx + dy * dy) ** 0.5
-                if reach < width * 0.24:
-                    continue
-                lit = reach < width * 0.34
-                painter.setPen(QPen(near if lit else hair, 1.0))
-                half = step * 0.5
-                diamond = QPainterPath()
-                diamond.moveTo(cx, cy - half)
-                diamond.lineTo(cx + half, cy)
-                diamond.lineTo(cx, cy + half)
-                diamond.lineTo(cx - half, cy)
-                diamond.closeSubpath()
-                painter.drawPath(diamond)
-                painter.drawEllipse(QPointF(cx, cy), half * 0.62, half * 0.62)
-
-        glow = QRadialGradient(focus, width * 0.30)
-        glow.setColorAt(0.0, QColor(148, 40, 72, 120))
-        glow.setColorAt(0.5, QColor(112, 28, 54, 60))
-        glow.setColorAt(1.0, QColor(90, 18, 38, 0))
-        painter.fillRect(rect, QBrush(glow))
-        self._vignette(painter, rect, 150)
-
-    def _art_sweep(self, painter, rect):
-        """Layered soft arcs and one broad light sweep: deep wine to near black."""
-        width, height = rect.width(), rect.height()
-        base = QLinearGradient(0, height, width, 0)
-        base.setColorAt(0.0, QColor('#16070F'))
-        base.setColorAt(0.55, QColor('#220A17'))
-        base.setColorAt(1.0, QColor('#3A0E22'))
-        painter.fillRect(rect, QBrush(base))
-
-        sweep = QLinearGradient(0, height, width, 0)
-        sweep.setColorAt(0.0, QColor(138, 31, 68, 0))
-        sweep.setColorAt(0.38, QColor(138, 31, 68, 26))
-        sweep.setColorAt(0.52, QColor(161, 37, 77, 78))
-        sweep.setColorAt(0.66, QColor(138, 31, 68, 34))
-        sweep.setColorAt(1.0, QColor(138, 31, 68, 0))
-        painter.fillRect(rect, QBrush(sweep))
-
-        painter.setBrush(Qt.NoBrush)
-        centre = QPointF(width * 0.02, height * 1.18)
-        for i in range(7):
-            r = width * (0.30 + i * 0.125)
-            painter.setPen(QPen(QColor(126, 26, 60, 13 + i * 4), 58 + i * 16))
-            painter.drawEllipse(centre, r, r * 0.70)
-
-        glow = QRadialGradient(QPointF(width * 0.72, height * 0.36), width * 0.34)
-        glow.setColorAt(0.0, QColor(194, 24, 85, 96))
-        glow.setColorAt(0.45, QColor(138, 31, 68, 52))
-        glow.setColorAt(1.0, QColor(90, 18, 38, 0))
-        painter.fillRect(rect, QBrush(glow))
-        self._vignette(painter, rect, 140)
-
-    def _art_quiet(self, painter, rect):
-        """A quiet field with a motif held to the corners, almost invisible."""
-        width, height = rect.width(), rect.height()
-        base = QLinearGradient(0, 0, 0, height)
-        base.setColorAt(0.0, QColor('#1C0A14'))
-        base.setColorAt(0.55, QColor('#180810'))
-        base.setColorAt(1.0, QColor('#16070F'))
-        painter.fillRect(rect, QBrush(base))
-
-        painter.setBrush(Qt.NoBrush)
-        size = min(width, height) * 0.62
-        for cx, cy in ((0.0, 0.0), (width, 0.0), (0.0, height), (width, height)):
-            painter.save()
-            painter.setClipRect(QRectF(min(cx, cx - size), min(cy, cy - size), size, size))
-            tone = QColor(161, 90, 112, 22)
-            for ring in range(4):
-                r = size * (0.28 + ring * 0.20)
-                painter.setPen(QPen(tone, 1.0))
-                painter.drawEllipse(QPointF(cx, cy), r, r)
-            for spoke in range(8):
-                angle = spoke * math.pi / 4
-                painter.setPen(QPen(tone, 1.0))
-                painter.drawLine(QPointF(cx, cy),
-                                 QPointF(cx + size * 0.92 * math.cos(angle),
-                                         cy + size * 0.92 * math.sin(angle)))
-            painter.restore()
-
-        glow = QRadialGradient(QPointF(width * 0.70, height * 0.38), width * 0.40)
-        glow.setColorAt(0.0, QColor(122, 26, 60, 86))
-        glow.setColorAt(0.5, QColor(90, 20, 42, 40))
-        glow.setColorAt(1.0, QColor(74, 16, 39, 0))
-        painter.fillRect(rect, QBrush(glow))
-        self._vignette(painter, rect, 100)
-
-    def _art_dust(self, painter, rect):
-        """A soft radial vignette with very fine dust motes drifting over a warm bloom."""
-        width, height = rect.width(), rect.height()
-        base = QLinearGradient(0, 0, 0, height)
-        base.setColorAt(0.0, QColor('#2A0C1A'))
-        base.setColorAt(0.50, QColor('#1B0912'))
-        base.setColorAt(1.0, QColor('#16070F'))
-        painter.fillRect(rect, QBrush(base))
-
-        low = QRadialGradient(QPointF(width * 0.16, height * 0.80), width * 0.52)
-        low.setColorAt(0.0, QColor(96, 20, 46, 130))
-        low.setColorAt(0.55, QColor(72, 15, 34, 62))
-        low.setColorAt(1.0, QColor(58, 12, 30, 0))
-        painter.fillRect(rect, QBrush(low))
-
-        bloom = QRadialGradient(QPointF(width * 0.68, height * 0.32), width * 0.60)
-        bloom.setColorAt(0.0, QColor(132, 28, 64, 190))
-        bloom.setColorAt(0.32, QColor(108, 23, 54, 130))
-        bloom.setColorAt(0.64, QColor(74, 16, 39, 62))
-        bloom.setColorAt(1.0, QColor(58, 12, 30, 0))
-        painter.fillRect(rect, QBrush(bloom))
-
-        rnd = random.Random(20261223)
-        painter.setPen(Qt.NoPen)
-        for _ in range(300):
-            x = rnd.uniform(0.0, width)
-            y = rnd.uniform(0.0, height)
-            r = rnd.uniform(2.4, 7.6)
-            warm = rnd.random()
-            if warm < 0.44:
-                tone = QColor(233, 198, 190)
-            elif warm < 0.80:
-                tone = QColor(198, 128, 148)
-            else:
-                tone = QColor(201, 166, 74)
-            core = rnd.randint(18, 54)
-            dot = QRadialGradient(QPointF(x, y), r)
-            dot.setColorAt(0.0, QColor(tone.red(), tone.green(), tone.blue(), core))
-            dot.setColorAt(0.38, QColor(tone.red(), tone.green(), tone.blue(),
-                                       int(core * 0.55)))
-            dot.setColorAt(0.74, QColor(tone.red(), tone.green(), tone.blue(),
-                                       int(core * 0.16)))
-            dot.setColorAt(1.0, QColor(tone.red(), tone.green(), tone.blue(), 0))
-            painter.setBrush(QBrush(dot))
-            painter.drawEllipse(QPointF(x, y), r, r)
-
-        self._vignette(painter, rect, 120)
-
-    def _art_grain(self, painter, rect):
-        """A faint paper grain laid over a warm bloom: texture, never a shape."""
-        width, height = rect.width(), rect.height()
-        base = QLinearGradient(0, 0, 0, height)
-        base.setColorAt(0.0, QColor('#280C19'))
-        base.setColorAt(0.52, QColor('#1B0912'))
-        base.setColorAt(1.0, QColor('#16070F'))
-        painter.fillRect(rect, QBrush(base))
-
-        wash = QLinearGradient(0, height, width * 0.9, 0)
-        wash.setColorAt(0.0, QColor(96, 22, 48, 90))
-        wash.setColorAt(0.45, QColor(120, 26, 58, 70))
-        wash.setColorAt(1.0, QColor(74, 16, 39, 0))
-        painter.fillRect(rect, QBrush(wash))
-
-        bloom = QRadialGradient(QPointF(width * 0.66, height * 0.34), width * 0.58)
-        bloom.setColorAt(0.0, QColor(128, 27, 62, 170))
-        bloom.setColorAt(0.38, QColor(104, 22, 52, 108))
-        bloom.setColorAt(0.72, QColor(72, 15, 36, 52))
-        bloom.setColorAt(1.0, QColor(58, 12, 30, 0))
-        painter.fillRect(rect, QBrush(bloom))
-
-        key = ('grain', int(width), int(height))
-        grain = self._layers.get(key)
-        if grain is None:
-            grain = QPixmap(int(width), int(height))
-            grain.fill(Qt.transparent)
-            gp = QPainter(grain)
-            rnd = random.Random(7717)
-            for _ in range(int(width * height * 0.075)):
-                x = rnd.uniform(0.0, width)
-                y = rnd.uniform(0.0, height)
-                a = rnd.randint(8, 22)
-                if rnd.random() < 0.55:
-                    gp.setPen(QPen(QColor(233, 214, 206, a), 1.0))
-                else:
-                    gp.setPen(QPen(QColor(140, 70, 92, a), 1.0))
-                gp.drawPoint(QPointF(x, y))
-            gp.end()
-            self._layers[key] = grain
-        painter.drawPixmap(0, 0, grain)
-
-        self._vignette(painter, rect, 110)
-
-    def _art_halo(self, painter, rect):
-        """Soft concentric halos behind the lockup and a light wash from the top corner."""
-        width, height = rect.width(), rect.height()
-        base = QLinearGradient(0, 0, 0, height)
-        base.setColorAt(0.0, QColor('#2C0D1B'))
-        base.setColorAt(0.48, QColor('#1C0913'))
-        base.setColorAt(1.0, QColor('#16070F'))
-        painter.fillRect(rect, QBrush(base))
-
-        centre = QPointF(width * 0.72, height * 0.36)
-        painter.setBrush(Qt.NoBrush)
-        for i in range(10):
-            r = width * (0.08 + i * 0.078)
-            alpha = 26 - i * 2
-            painter.setPen(QPen(QColor(178, 52, 96, max(6, alpha)), 64 + i * 26))
-            painter.drawEllipse(centre, r, r * 0.94)
-
-        wash = QLinearGradient(width, 0, width * 0.18, height)
-        wash.setColorAt(0.0, QColor(226, 176, 186, 44))
-        wash.setColorAt(0.42, QColor(178, 90, 116, 20))
-        wash.setColorAt(1.0, QColor(120, 26, 58, 0))
-        painter.fillRect(rect, QBrush(wash))
-
-        low = QRadialGradient(QPointF(width * 0.12, height * 0.92), width * 0.46)
-        low.setColorAt(0.0, QColor(104, 22, 50, 110))
-        low.setColorAt(0.6, QColor(74, 16, 39, 46))
-        low.setColorAt(1.0, QColor(58, 12, 30, 0))
-        painter.fillRect(rect, QBrush(low))
-
-        self._vignette(painter, rect, 130)
 
     def _art_arabesque(self, painter, rect):
         """A faint interlaced arabesque across the whole field, held near invisible."""
@@ -1232,8 +1018,8 @@ class Tile(QPushButton):
         if self.light:
             if on:
                 grad.setColorAt(0.0, QColor(self.colors['brand']))
-                grad.setColorAt(0.55, QColor(self.colors['brand_lift']))
-                grad.setColorAt(1.0, QColor(self.colors['brand_bright']))
+                grad.setColorAt(0.55, QColor(theme.mix(self.colors['brand'], '#000000', 0.10)))
+                grad.setColorAt(1.0, QColor(self.colors['brand_deep']))
                 border = QColor(161, 90, 112, 220)
             else:
                 grad.setColorAt(0.0, QColor('#FFFFFF'))
@@ -1241,9 +1027,9 @@ class Tile(QPushButton):
                 border = QColor(self.colors['hot']) if self._hover else QColor('#E0C9D2')
         else:
             if on:
-                grad.setColorAt(0.0, QColor(self.colors['brand_lift']))
-                grad.setColorAt(0.55, QColor(self.colors['brand_bright']))
-                grad.setColorAt(1.0, QColor(theme.mix(self.colors['brand'], '#FFFFFF', 0.42)))
+                grad.setColorAt(0.0, QColor(theme.mix(self.colors['brand'], '#FFFFFF', 0.06)))
+                grad.setColorAt(0.55, QColor(self.colors['brand']))
+                grad.setColorAt(1.0, QColor(self.colors['brand_lift']))
                 border = QColor(243, 213, 223, 200)
             else:
                 grad.setColorAt(0.0, QColor('#251A22'))
