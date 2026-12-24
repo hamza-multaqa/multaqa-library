@@ -55,7 +55,7 @@ DARK = dict(
     band_a=BRAND_DEEP, band_b=mix('#281B1E', BRAND_DEEP, 0.28),
     band_c=mix('#170C10', BRAND_DEEP, 0.35),
     band_text=CREAM, band_meta=mix(CREAM, '#2A1D20', 0.35),
-    card_b=mix('#221619', BRAND_DEEP, 0.30),
+    card_b=mix(mix('#221619', BRAND_DEEP, 0.30), WARM, 0.10),
 )
 LIGHT = dict(
     bg='#F8F1E8', rail='#FFFFFF', panel='#FFFFFF',

@@ -37,7 +37,7 @@ import updater
 
 APP_NAME = 'مكتبة الملتقى'
 APP_TAG = 'معاً .. نحو مستقبل أفضل'
-VERSION = '1.10'
+VERSION = '1.9'
 DUPLEX, SIMPLEX = 'وجهين', 'وجه واحد'
 # The calendar the footer writes and every report range is read in.
 MONTHS = ['كانون الثاني', 'شباط', 'آذار', 'نيسان', 'أيار', 'حزيران', 'تموز', 'آب',
@@ -823,8 +823,8 @@ class Hero(QWidget):
             bloom.setColorAt(0.6, QColor(255, 255, 255, 70))
             bloom.setColorAt(1.0, QColor(255, 255, 255, 0))
         else:
-            core = QColor(theme.mix(theme.BRAND, '#000000', 0.10))
-            core.setAlpha(120)
+            core = QColor(theme.mix(theme.BRAND, theme.WARM, 0.35))
+            core.setAlpha(110)
             mid = QColor(theme.mix(theme.BRAND, theme.BRAND_DEEP, 0.55))
             mid.setAlpha(70)
             edge = QColor(theme.BRAND_DEEP)
@@ -844,10 +844,12 @@ class Hero(QWidget):
             base.setColorAt(1.0, QColor(theme.mix(theme.CREAM, theme.WARM, 0.28)))
             painter.fillRect(rect, QBrush(base))
             return
-        base = QLinearGradient(0, 0, width * 0.30, height)
-        base.setColorAt(0.0, QColor(theme.mix(theme.BRAND_DEEP, theme.WARM, 0.09)))
-        base.setColorAt(0.50, QColor(theme.BRAND_DEEP))
-        base.setColorAt(1.0, QColor(theme.mix(theme.BRAND_DEEP, '#000000', 0.35)))
+        # the artwork's own wash: maroon at one corner, warming towards the amber mid
+        base = QLinearGradient(0, 0, width * 0.42, height)
+        base.setColorAt(0.0, QColor(theme.mix(theme.BRAND_DEEP, theme.WARM, 0.34)))
+        base.setColorAt(0.34, QColor(theme.mix(theme.BRAND_DEEP, theme.WARM, 0.12)))
+        base.setColorAt(0.66, QColor(theme.BRAND_DEEP))
+        base.setColorAt(1.0, QColor(theme.mix(theme.BRAND_DEEP, '#000000', 0.38)))
         painter.fillRect(rect, QBrush(base))
 
     def _art_arabesque(self, painter, rect):
