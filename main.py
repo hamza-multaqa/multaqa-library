@@ -1866,9 +1866,11 @@ class App(QMainWindow):
         if not result:
             return
         version = str(result.get('version') or '')
+        state = str(result.get('state') or '')
         page = self.pages.get('home')
-        if version and version == VERSION:
-            # the build that is starting is the one the helper put in place
+        if state != 'failed' and version and version == VERSION:
+            # the build that is starting is the one the helper put in place. A helper
+            # that died before reporting leaves 'pending', and the version proves it worked.
             tell = getattr(page, 'show_updated', None)
             if tell is not None:
                 tell(VERSION)
