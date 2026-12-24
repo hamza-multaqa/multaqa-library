@@ -660,9 +660,11 @@ class Hero(QWidget):
             base.setColorAt(0.55, QColor('#FBF1EA'))
             base.setColorAt(1.0, QColor('#F3E4D6'))
         else:
-            base.setColorAt(0.0, QColor('#250813'))
-            base.setColorAt(0.52, QColor('#180510'))
-            base.setColorAt(1.0, QColor('#160910'))
+            # the banner wash is the identity colour too, so a navy app never sits
+            # on a maroon ground; the artwork and the logo themselves never change
+            base.setColorAt(0.0, QColor(theme.mix(theme.BRAND_DEEP, '#FFFFFF', 0.07)))
+            base.setColorAt(0.52, QColor(theme.mix(theme.BRAND_DEEP, '#000000', 0.12)))
+            base.setColorAt(1.0, QColor(theme.mix(theme.BRAND_DEEP, '#000000', 0.18)))
         painter.fillRect(rect, base)
 
         if self.variant == 'bleed':
@@ -687,7 +689,7 @@ class Hero(QWidget):
         box = QRectF(pill.geometry()).adjusted(0.5, 0.5, -0.5, -0.5)
         radius = box.height() / 2
         painter.setBrush(Qt.NoBrush)
-        tone = QColor(116, 23, 55)
+        tone = QColor(theme.BRAND)
         for step, alpha in ((1.5, 18), (3.0, 14), (4.5, 10), (6.5, 7), (9.0, 4), (12.0, 2)):
             pen = QPen(QColor(tone.red(), tone.green(), tone.blue(), alpha), 2.0)
             painter.setPen(pen)
@@ -1229,19 +1231,19 @@ class Tile(QPushButton):
         grad = QLinearGradient(rect.topLeft(), rect.bottomRight())
         if self.light:
             if on:
-                grad.setColorAt(0.0, QColor('#741737'))
-                grad.setColorAt(0.55, QColor('#7E1B3D'))
-                grad.setColorAt(1.0, QColor('#8A1F44'))
+                grad.setColorAt(0.0, QColor(self.colors['brand']))
+                grad.setColorAt(0.55, QColor(self.colors['brand_lift']))
+                grad.setColorAt(1.0, QColor(self.colors['brand_bright']))
                 border = QColor(161, 90, 112, 220)
             else:
                 grad.setColorAt(0.0, QColor('#FFFFFF'))
                 grad.setColorAt(1.0, QColor('#F6EAE4'))
-                border = QColor('#C21855') if self._hover else QColor('#E0C9D2')
+                border = QColor(self.colors['hot']) if self._hover else QColor('#E0C9D2')
         else:
             if on:
-                grad.setColorAt(0.0, QColor('#8A1B44'))
-                grad.setColorAt(0.55, QColor('#A81B4B'))
-                grad.setColorAt(1.0, QColor('#C21855'))
+                grad.setColorAt(0.0, QColor(self.colors['brand_lift']))
+                grad.setColorAt(0.55, QColor(self.colors['brand_bright']))
+                grad.setColorAt(1.0, QColor(theme.mix(self.colors['brand'], '#FFFFFF', 0.42)))
                 border = QColor(243, 213, 223, 200)
             else:
                 grad.setColorAt(0.0, QColor('#251A22'))
@@ -1794,7 +1796,7 @@ class App(QMainWindow):
         for name, glyph, text in [('home', 'home', 'الرئيسية'), ('categories', 'grid', 'الأقسام'),
                                   ('books', 'book', 'قائمة الكتب'),
                                   ('replace', 'swap', 'استبدال كتاب'),
-                                  ('print', 'printer', 'الطباعة'), ('sales', 'cart', 'المبيعات'),
+                                  ('sales', 'cart', 'المبيعات'),
                                   ('reports', 'chart', 'التقارير'),
                                   ('settings', 'gear', 'الإعدادات'), ('about', 'info', 'حول البرنامج')]:
             button = NavButton(text, glyph, theme.DARK)
@@ -1849,7 +1851,7 @@ class App(QMainWindow):
                 button.setChecked(False)
         self.rail.setVisible(name != 'home')
         builder = {'home': HomePage, 'books': BooksPage, 'categories': CategoriesPage,
-                   'viewer': ViewerPage, 'print': PrintPage, 'settings': SettingsPage,
+                   'viewer': ViewerPage, 'settings': SettingsPage,
                    'sales': SalesPage, 'reports': ReportsPage, 'about': AboutPage,
                    'replace': ReplacePage}[name]
         page = self.pages.get(name)
@@ -2309,8 +2311,7 @@ class HomePage(QWidget):
         tiles.setSpacing(12)
         # right to left: الرئيسية، الأقسام، قائمة الكتب، الطباعة، المبيعات
         specs = [('الرئيسية', 'home', 'home'), ('الأقسام', 'grid', 'categories'),
-                 ('قائمة الكتب', 'book', 'books'), ('الطباعة', 'printer', 'print'),
-                 ('المبيعات', 'cart', 'sales')]
+                 ('قائمة الكتب', 'book', 'books'), ('المبيعات', 'cart', 'sales')]
         for text, glyph, target in specs:
             tile = Tile(text, glyph, app.colors, checked=target == 'home',
                         light=app.theme_name == 'light')
@@ -3044,7 +3045,7 @@ class ViewerPage(QWidget):
         printer = QPushButton('طباعة الكتاب')
         printer.setObjectName('Brand')
         printer.setIcon(icons.icon('printer', 16, '#FFFFFF'))
-        printer.setToolTip('يطبع الكتاب فوراً: نسخة واحدة، وطريقة الطباعة المختارة في مركز الطباعة')
+        printer.setToolTip('يطبع الكتاب فوراً: نسخة واحدة، وتختار طريقة الطباعة بنافذة المراجعة')
         printer.clicked.connect(self.print_book)
         side.addWidget(printer)
         self.print_button = printer
@@ -3269,10 +3270,9 @@ class ViewerPage(QWidget):
     def print_book(self):
         """Print this book from here, with the print centre's defaults.
 
-        One copy, the mode the print centre is set to, the same price rule and the
-        same sales row a print-centre job writes. Nothing else opens: the job runs
-        in this window with its own progress strip, and مركز الطباعة stays for
-        changing copies or single/double sided printing.
+        One copy, the mode picked in the review window, the same price rule and the
+        same sales row every job writes. Nothing else opens: the job runs in this
+        window with its own progress strip.
         """
         book = self.book
         if book is None or self.printing:
@@ -3866,170 +3866,6 @@ def print_book(app, book, mode, parent=None, printer=None, copies=1):
     return True
 
 
-class PrintPage(QWidget):
-    def __init__(self, app):
-        super().__init__()
-        self.app = app
-        box = QVBoxLayout(self)
-        box.setContentsMargins(16, 14, 16, 14)
-        box.setSpacing(12)
-        box.addWidget(PageHeader('مركز الطباعة', 'اختر كتاباً وطريقة الطباعة، وراجع السعر قبل الإرسال'))
-        body = QHBoxLayout()
-        body.setSpacing(12)
-        picker = QFrame()
-        picker.setObjectName('Panel')
-        shadow(picker, 24, 6)
-        picker.setFixedWidth(340)
-        column = QVBoxLayout(picker)
-        column.setContentsMargins(20, 16, 20, 16)
-        column.setSpacing(8)
-        column.addWidget(label('الكتاب', 'CardTitle', align=Qt.AlignLeft))
-        self.books_box = QComboBox()
-        self.books_box.currentIndexChanged.connect(self.update_quote)
-        column.addWidget(self.books_box)
-        self.title_label = label('', 'H2', align=Qt.AlignLeft)
-        column.addWidget(self.title_label)
-        self.sub_label = label('', 'Muted', align=Qt.AlignLeft)
-        column.addWidget(self.sub_label)
-        column.addSpacing(6)
-        column.addWidget(label('طريقة الطباعة', 'CardTitle', align=Qt.AlignLeft))
-        modes = QHBoxLayout()
-        modes.setSpacing(6)
-        self.mode_buttons = {}
-        for mode in (DUPLEX, SIMPLEX):
-            button = QPushButton(mode)
-            button.setObjectName('Page')
-            button.setFixedHeight(38)
-            button.setMinimumWidth(104)
-            button.setCheckable(True)
-            button.setChecked(mode == app.mode)
-            button.clicked.connect(lambda _=False, m=mode: self.set_mode(m))
-            modes.addWidget(button)
-            self.mode_buttons[mode] = button
-        modes.addStretch(1)
-        column.addLayout(modes)
-        column.addWidget(label('الوجهين: كل صفحتين على ورقة واحدة، والصفحة الزائدة تحتاج ورقة كاملة.',
-                               'Muted', wrap=True))
-        column.addStretch(1)
-        send = QPushButton('اختيار الطابعة وإرسال المهمة')
-        send.setObjectName('Brand')
-        send.setIcon(icons.icon('printer', 16, '#FFFFFF'))
-        send.clicked.connect(self.print_now)
-        column.addWidget(send)
-        body.addWidget(picker, 1)
-        preview = QFrame()
-        preview.setObjectName('Panel')
-        inner = QVBoxLayout(preview)
-        inner.setContentsMargins(18, 16, 18, 16)
-        inner.setSpacing(10)
-        inner.addWidget(label('معاينة الغلاف', 'CardTitle', align=Qt.AlignLeft))
-        self.preview = QLabel()
-        self.preview.setAlignment(Qt.AlignCenter)
-        self.preview.setStyleSheet(f'background: {app.colors["inset"]}; border-radius: 12px;')
-        self.preview.setMinimumWidth(200)
-        inner.addWidget(self.preview, 1)
-        body.addWidget(preview, 1)
-        ticket = QFrame()
-        ticket.setObjectName('Inset')
-        ticket.setFixedWidth(236)
-        money_box = QVBoxLayout(ticket)
-        money_box.setContentsMargins(20, 18, 20, 18)
-        money_box.setSpacing(6)
-        money_box.addWidget(label('المجموع', 'Muted', align=Qt.AlignLeft))
-        self.total = label('', 'BigPrice', align=Qt.AlignLeft)
-        money_box.addWidget(self.total)
-        money_box.addStretch(1)
-        rule = QFrame()
-        rule.setObjectName('Sep')
-        rule.setFixedHeight(1)
-        money_box.addWidget(rule)
-        money_box.addSpacing(4)
-        self.specs = {}
-        for key, text in [('pages', 'الصفحات'), ('sheets', 'الأوراق'),
-                          ('rate', 'سعر الورقة'), ('mode', 'الطريقة')]:
-            row = QHBoxLayout()
-            row.setSpacing(8)
-            row.addWidget(label(text, 'Meta'))
-            row.addStretch(1)
-            value = label('', 'CardTitle')
-            row.addWidget(value)
-            money_box.addLayout(row)
-            self.specs[key] = value
-        money_box.addStretch(1)
-        body.addWidget(ticket)
-        box.addLayout(body, 1)
-        calc = QFrame()
-        calc.setObjectName('Panel')
-        inner = QVBoxLayout(calc)
-        inner.setContentsMargins(18, 12, 18, 12)
-        inner.setSpacing(3)
-        inner.addWidget(label('كيف ينحسب السعر', 'CardTitle', align=Qt.AlignLeft))
-        for line in ['وجه واحد: كل صفحة على ورقة، فالمجموع = عدد الصفحات × سعر الورقة.',
-                     'وجهين: كل صفحتين على ورقة، فالمجموع = نصف الصفحات (مع تدوير للأعلى) × سعر الورقة.',
-                     f'سعر الورقة الحالي {money(app.rate)}، ويتغيّر من الإعدادات.']:
-            bullet = label('•  ' + line, 'Muted', align=Qt.AlignLeft, wrap=True)
-            bullet.setMinimumWidth(320)
-            inner.addWidget(bullet)
-        box.addWidget(calc)
-        self.fill()
-
-    def fill(self):
-        self.books_box.clear()
-        for book in self.app.books:
-            self.books_box.addItem(f"{book['title']}  ·  {book['grade']}", book['id'])
-        self.update_quote()
-
-    def current(self):
-        if not self.app.books:
-            return None
-        index = max(0, self.books_box.currentIndex())
-        return self.app.books[min(index, len(self.app.books) - 1)]
-
-    def set_mode(self, mode):
-        self.app.mode = mode
-        for key, button in self.mode_buttons.items():
-            button.setChecked(key == mode)
-        self.update_quote()
-
-    def sheets(self, book):
-        return papers(book['pages']) if self.app.mode == DUPLEX else book['pages']
-
-    def quote(self, book):
-        """A hand-set book price wins; otherwise this mode's sheets x the rate."""
-        key = book.get('key') or book.get('id')
-        override = self.app.prices.get(key)
-        return override if override else self.sheets(book) * self.app.rate
-
-    def update_quote(self, *_):
-        book = self.current()
-        if book is None:
-            return
-        sheets = self.sheets(book)
-        self.total.setText(money(self.quote(book)))
-        self.specs['pages'].setText(f"{book['pages']:,} صفحة")
-        self.specs['sheets'].setText(f'{sheets:,} ورقة')
-        self.specs['rate'].setText(money(self.app.rate))
-        self.specs['mode'].setText(self.app.mode)
-        self.title_label.setText(book['title'])
-        self.sub_label.setText(f"{book['grade']}  ·  {book['pages']:,} صفحة")
-        path = self.app.catalog.path(book)
-        pix = page_pixmap(path, 0, 400)
-        self.preview.setPixmap(pix.scaled(260, 420, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-                               if not pix.isNull() else QPixmap())
-
-    def print_now(self):
-        book = self.current()
-        if book is None:
-            return
-        review = PrintDialog(self.app, book, self)
-        if review.exec() != QDialog.DialogCode.Accepted:
-            return
-        print_book(self.app, book, self.app.mode, self, copies=review.copies.value())
-
-    def refresh(self):
-        self.fill()
-
-
 class PrintDialog(QDialog):
     def __init__(self, app, book, parent=None):
         super().__init__(parent)
@@ -4038,14 +3874,30 @@ class PrintDialog(QDialog):
         self.setObjectName('DialogRoot')
         self.setWindowTitle('مراجعة الطباعة')
         self.setLayoutDirection(Qt.RightToLeft)
-        self.setFixedSize(430, 380)
+        self.setFixedSize(430, 430)
         box = QVBoxLayout(self)
         box.setContentsMargins(18, 16, 18, 16)
         box.setSpacing(8)
         box.addWidget(label('مراجعة الطباعة', 'H2', align=Qt.AlignLeft))
         box.addWidget(label(book['title'], 'CardTitle', align=Qt.AlignLeft))
         box.addWidget(label(f"{book['grade']}  ·  {book['pages']:,} صفحة", 'Muted', align=Qt.AlignLeft))
-        box.addWidget(label(f'{app.mode}  ·  ورق A4', 'Muted', align=Qt.AlignLeft))
+        mode_row = QHBoxLayout()
+        mode_row.setSpacing(6)
+        mode_row.addWidget(label('طريقة الطباعة', 'Muted'))
+        self.mode_buttons = {}
+        for mode in (DUPLEX, SIMPLEX):
+            button = QPushButton(mode)
+            button.setObjectName('Page')
+            button.setFixedHeight(34)
+            button.setMinimumWidth(96)
+            button.setCheckable(True)
+            button.setChecked(mode == app.mode)
+            button.clicked.connect(lambda _=False, m=mode: self.pick_mode(m))
+            mode_row.addWidget(button)
+            self.mode_buttons[mode] = button
+        mode_row.addWidget(label('ورق A4', 'Muted'))
+        mode_row.addStretch(1)
+        box.addLayout(mode_row)
         copies_row = QHBoxLayout()
         copies_row.addWidget(label('عدد النسخ', 'Muted'))
         self.copies = QSpinBox()
@@ -4086,6 +3938,13 @@ class PrintDialog(QDialog):
         box.addWidget(close)
         self.update_total()
 
+
+    def pick_mode(self, mode):
+        """Single or double sided, chosen here now that the print page is gone."""
+        self.app.mode = mode
+        for key, button in self.mode_buttons.items():
+            button.setChecked(key == mode)
+        self.update_total()
 
     def update_total(self):
         book = self.book
@@ -4725,7 +4584,7 @@ class ReplacePage(QWidget):
         self.app.set_price(book, None)
         self.app.books = self.app.catalog.load()[2]
         self.app.print_cache.clear()
-        self.app.forget('books', 'categories', 'print')
+        self.app.forget('books', 'categories')
         self.undo = dict(book_id=key, backup=record.get('backup', ''), pages=old_pages,
                          title=book['title'], price=old_manual)
         self.done = (f"{title}\nالصفحات: {old_pages:,} ← {self.pages:,}  ·  "
@@ -4749,7 +4608,7 @@ class ReplacePage(QWidget):
             self.app.set_price({'id': undo['book_id']}, undo['price'])
         self.app.books = self.app.catalog.load()[2]
         self.app.print_cache.clear()
-        self.app.forget('books', 'categories', 'print')
+        self.app.forget('books', 'categories')
         self.undo = None
         self.done = None
         self.fill()

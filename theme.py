@@ -11,8 +11,24 @@ FONT = 'Tajawal'          # words: book names, captions, labels, body
 FONT_DISPLAY = 'PNU'      # headings: page titles, card titles, brand
 FONT_NUM = 'Cairo'        # figures: every number and price
 BRAND = '#741737'
-BRAND_DEEP = '#2C0A1A'
 GOLD = '#C9A64A'
+
+
+def mix(color, other, amount):
+    """One colour on its way to another: the only way the palette makes a tint."""
+    first = [int(color[i:i + 2], 16) for i in (1, 3, 5)]
+    second = [int(other[i:i + 2], 16) for i in (1, 3, 5)]
+    mixed = [round(a + (b - a) * amount) for a, b in zip(first, second)]
+    return '#%02X%02X%02X' % tuple(mixed)
+
+
+# The shades every screen derives from the one identity colour, so changing BRAND
+# changes the whole app and nothing else has to be touched. Every shade is mixed
+# towards white or black, never towards another hue, so a navy stays navy.
+BRAND_LIFT = mix(BRAND, '#FFFFFF', 0.19)      # the lighter stop in the gradients
+BRAND_BRIGHT = mix(BRAND, '#FFFFFF', 0.32)    # the lit end of a gradient
+BRAND_HOT = mix(BRAND, '#FFFFFF', 0.24)       # the accent on the light theme
+BRAND_DEEP = mix(BRAND, '#000000', 0.62)      # the wash behind the logo
 
 # Design tokens (used by every screen, so nothing invents its own size):
 #   type   11 field label · 12 meta · 13 body · 15 card title · 17 section title
@@ -22,20 +38,22 @@ GOLD = '#C9A64A'
 DARK = dict(
     bg='#16070F', rail='#1A1015', panel='#211820', inset='#2A1D26', edge='#A15A70',
     text='#CEBBBB', muted='#927372', accent=GOLD, brand=BRAND, brand_deep=BRAND_DEEP,
-    hover='#2A1D26', soft='#1A1015', shadow=150, art_a='#1A1015', art_b='#2C0A1A',
-    hot='#741737', pink='#BDA4A4',
-    frame='#A15A70', chrome_a='#2C0A1A', chrome_b='#2C0A1A',
+    hover='#2A1D26', soft='#1A1015', shadow=150, art_a='#1A1015', art_b=BRAND_DEEP,
+    hot=BRAND, pink='#BDA4A4', brand_lift=BRAND_LIFT,
+    brand_bright=BRAND_BRIGHT, brand_hot=BRAND_HOT,
+    frame='#A15A70', chrome_a=BRAND_DEEP, chrome_b=BRAND_DEEP,
     chrome_edge='rgba(161, 90, 112, 120)',
     foot_a='#211820', foot_b='#1A1015', foot_edge='rgba(161, 90, 112, 170)',
-    band_a='#2C0A1A', band_b='#211820', band_c='#16070F',
+    band_a=BRAND_DEEP, band_b='#211820', band_c='#16070F',
     band_text='#CEBBBB', band_meta='#BDA4A4', card_b='#1A1015',
 )
 LIGHT = dict(
     bg='#F6EFEA', rail='#FFFFFF', panel='#FFFFFF', inset='#F4EAE6', edge='#E0C9D2',
     text='#2A1620', muted='#7C6570', accent='#A8812A', brand=BRAND, brand_deep=BRAND_DEEP,
     hover='#F7E9EC', soft='#FBEFEA', shadow=60, art_a='#FDF6F3', art_b='#F0DBD4',
-    hot='#C21855', pink='#F3D5DF',
-    frame='#9A1B3F', chrome_a='#9A1B3F', chrome_b='#73122E', chrome_edge='#73122E',
+    hot=BRAND_HOT, pink='#F3D5DF', brand_lift=BRAND_LIFT,
+    brand_bright=BRAND_BRIGHT, brand_hot=BRAND_HOT,
+    frame='#9A1B3F', chrome_a=BRAND, chrome_b=BRAND_DEEP, chrome_edge='#73122E',
     foot_a='#FFFFFF', foot_b='#F7ECE6', foot_edge='rgba(180, 150, 160, 90)',
     band_a='#F6E2E7', band_b='#FBEFEA', band_c='#FFFFFF',
     band_text='#7A1030', band_meta='#8A6B78', card_b='#FBF4EF',
@@ -189,7 +207,7 @@ QPushButton#Nav {{
 QPushButton#Nav:hover {{ background: {c['hover']}; border: 1px solid {c['hot']}; }}
 QPushButton#Nav:checked {{
     background: qlineargradient(x1:1, y1:0, x2:0, y2:1,
-                                stop:0 {c['brand']}, stop:0.55 #8A1D42, stop:1 {c['hot']});
+                                stop:0 {c['brand']}, stop:0.55 {c['brand_lift']}, stop:1 {c['hot']});
     border: 1px solid #A15A70; color: #FFFFFF; font-weight: bold;
 }}
 QPushButton#Tile {{
