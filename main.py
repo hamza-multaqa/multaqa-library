@@ -770,39 +770,28 @@ class Hero(QWidget):
         painter.fillRect(rect, QBrush(grad))
 
     def paint_art(self, painter, rect):
-        """The banner's ground: one clean gradient from the identity colours.
+        """His background, drawn: the raspberry field, the bokeh bloom and the discs.
 
-        No image, no pattern, no bokeh: the logo needs a quiet field behind it, and a
-        field mixed from BRAND_DEEP and WARM can never be a colour the rest of the app
-        does not use. The stops follow the palette, so a new identity repaints it.
+        Painted once into a pixmap wider than the banner, then blitted at a slow
+        offset, so the drift costs one blit per frame and no gradient is recomputed.
         """
         width, height = rect.width(), rect.height()
-        if self.light:
-            # the same clean field in daylight: cream to white, so the maroon lockup
-            # keeps the contrast it was drawn for
-            base = QLinearGradient(0, 0, width * 0.30, height)
-            base.setColorAt(0.0, QColor(theme.mix(theme.CREAM, '#FFFFFF', 0.55)))
-            base.setColorAt(0.50, QColor(theme.mix(theme.CREAM, '#FFFFFF', 0.20)))
-            base.setColorAt(1.0, QColor(theme.mix(theme.CREAM, theme.WARM, 0.28)))
-            painter.fillRect(rect, QBrush(base))
-            bloom = QRadialGradient(QPointF(width * 0.5, height * 0.40), width * 0.48)
-            bloom.setColorAt(0.0, QColor(255, 255, 255, 200))
-            bloom.setColorAt(0.60, QColor(255, 255, 255, 96))
-            bloom.setColorAt(1.0, QColor(255, 255, 255, 0))
-            painter.fillRect(rect, QBrush(bloom))
+        key = (width, height, self.light)
+        if getattr(self, '_art_key', None) != key:
+            wide = int(width * 1.30)
+            shot = QPixmap(wide, int(height))
+            shot.fill(Qt.transparent)
+            painter2 = QPainter(shot)
+            painter2.setRenderHint(QPainter.Antialiasing, True)
+            self._art_bokeh(painter2, QRectF(0, 0, wide, height))
+            painter2.end()
+            self._art_cache, self._art_key = shot, key
+        shot = getattr(self, '_art_cache', None)
+        if shot is None:
             return
-        base = QLinearGradient(0, 0, width * 0.30, height)
-        base.setColorAt(0.0, QColor(theme.mix(theme.BRAND_DEEP, theme.WARM, 0.09)))
-        base.setColorAt(0.50, QColor(theme.BRAND_DEEP))
-        base.setColorAt(1.0, QColor(theme.mix(theme.BRAND_DEEP, '#000000', 0.35)))
-        painter.fillRect(rect, QBrush(base))
-
-        # one soft maroon bloom behind the lockup, so the white artwork sits in light
-        bloom = QRadialGradient(QPointF(width * 0.5, height * 0.40), width * 0.48)
-        bloom.setColorAt(0.0, QColor(theme.mix(theme.BRAND, '#000000', 0.18)))
-        bloom.setColorAt(0.60, QColor(theme.mix(theme.BRAND, theme.BRAND_DEEP, 0.55)))
-        bloom.setColorAt(1.0, QColor(theme.BRAND_DEEP))
-        painter.fillRect(rect, QBrush(bloom))
+        travel = max(0.0, shot.width() - width)
+        offset = (math.sin(getattr(self, '_phase', 0.0) * 0.35) * 0.5 + 0.5) * travel
+        painter.drawPixmap(QPointF(rect.x() - offset, rect.y()), shot)
 
     def _art_arabesque(self, painter, rect):
         """A faint interlaced arabesque across the whole field, held near invisible."""
@@ -850,47 +839,54 @@ class Hero(QWidget):
         self._vignette(painter, rect, 125)
 
     def _art_bokeh(self, painter, rect):
-        """Soft out-of-focus discs drifting across the field over a warm bloom."""
+        """His background: a raspberry field, one soft bloom, and out-of-focus discs
+        in the same family with a few gold ones among them. No amber, no brown."""
         width, height = rect.width(), rect.height()
         base = QLinearGradient(0, 0, 0, height)
-        base.setColorAt(0.0, QColor('#2B0C1A'))
-        base.setColorAt(0.50, QColor('#1B0912'))
-        base.setColorAt(1.0, QColor('#16070F'))
+        if self.light:
+            base.setColorAt(0.0, QColor(theme.mix(theme.CREAM, '#FFFFFF', 0.60)))
+            base.setColorAt(0.55, QColor(theme.mix(theme.CREAM, '#FFFFFF', 0.25)))
+            base.setColorAt(1.0, QColor(theme.mix(theme.CREAM, theme.BRAND_HOT, 0.22)))
+        else:
+            base.setColorAt(0.0, QColor(theme.BRAND))
+            base.setColorAt(0.55, QColor(theme.BRAND_MID))
+            base.setColorAt(1.0, QColor(theme.BRAND_DEEP))
         painter.fillRect(rect, QBrush(base))
 
-        bloom = QRadialGradient(QPointF(width * 0.64, height * 0.34), width * 0.62)
-        bloom.setColorAt(0.0, QColor(132, 28, 64, 186))
-        bloom.setColorAt(0.36, QColor(106, 22, 52, 122))
-        bloom.setColorAt(0.74, QColor(72, 15, 36, 52))
-        bloom.setColorAt(1.0, QColor(58, 12, 30, 0))
+        bloom = QRadialGradient(QPointF(width * 0.62, height * 0.34), width * 0.62)
+        tone = QColor(theme.BRAND_HOT)
+        for stop, alpha in ((0.0, 150 if not self.light else 60),
+                            (0.36, 100 if not self.light else 40),
+                            (0.74, 42 if not self.light else 18),
+                            (1.0, 0)):
+            step = QColor(tone)
+            step.setAlpha(alpha)
+            bloom.setColorAt(stop, step)
         painter.fillRect(rect, QBrush(bloom))
 
         rnd = random.Random(424242)
         spots = []
-        for _ in range(7):
-            spots.append((rnd.uniform(0.02, 0.40), rnd.uniform(0.12, 0.92),
-                          rnd.uniform(46, 96), QColor(178, 96, 120)))
-        for _ in range(6):
-            spots.append((rnd.uniform(0.34, 0.62), rnd.uniform(0.06, 0.94),
-                          rnd.uniform(26, 62), QColor(214, 160, 156)))
+        for _ in range(8):
+            spots.append((rnd.uniform(0.02, 0.52), rnd.uniform(0.10, 0.94),
+                          rnd.uniform(46, 104), QColor(theme.BRAND_HOT)))
         for _ in range(4):
-            spots.append((rnd.uniform(0.60, 0.96), rnd.uniform(0.08, 0.94),
-                          rnd.uniform(30, 74), QColor(201, 166, 74)))
+            spots.append((rnd.uniform(0.18, 0.92), rnd.uniform(0.08, 0.94),
+                          rnd.uniform(24, 64), QColor(theme.mix(theme.BRAND_HOT, '#FFFFFF', 0.35))))
+        for _ in range(4):
+            spots.append((rnd.uniform(0.30, 0.98), rnd.uniform(0.06, 0.96),
+                          rnd.uniform(26, 70), QColor(theme.ACCENT)))
         painter.setBrush(Qt.NoBrush)
+        painter.setPen(Qt.NoPen)
         for fx, fy, r, tone in spots:
             x, y = width * fx, height * fy
             disc = QRadialGradient(QPointF(x, y), r)
-            disc.setColorAt(0.0, QColor(tone.red(), tone.green(), tone.blue(), 9))
-            disc.setColorAt(0.55, QColor(tone.red(), tone.green(), tone.blue(), 13))
-            disc.setColorAt(0.86, QColor(tone.red(), tone.green(), tone.blue(), 16))
-            disc.setColorAt(0.97, QColor(tone.red(), tone.green(), tone.blue(), 8))
-            disc.setColorAt(1.0, QColor(tone.red(), tone.green(), tone.blue(), 0))
-            painter.setPen(Qt.NoPen)
+            for stop, alpha in ((0.0, 10), (0.55, 15), (0.86, 19), (0.97, 9), (1.0, 0)):
+                step = QColor(tone)
+                step.setAlpha(alpha if not self.light else alpha // 2)
+                disc.setColorAt(stop, step)
             painter.setBrush(QBrush(disc))
             painter.drawEllipse(QPointF(x, y), r, r)
         painter.setBrush(Qt.NoBrush)
-
-        self._vignette(painter, rect, 115)
 
     def paint_bleed(self, painter, rect, stops):
         """The cleaner composition: the photo runs the full width and fades into the

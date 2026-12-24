@@ -10,10 +10,12 @@ ASSETS = Path(__file__).resolve().parent / 'assets'
 FONT = 'Tajawal'          # words: book names, captions, labels, body
 FONT_DISPLAY = 'PNU'      # headings: page titles, card titles, brand
 FONT_NUM = 'Cairo'        # figures: every number and price
-BRAND = '#8F0B34'          # the deep maroon of the logo artwork
-ACCENT = '#F3C15E'         # the amber: prices, and nothing else
-WARM = '#CD8B56'           # the warm mid that every neutral leans towards
+BRAND = '#850A36'          # his background: deep raspberry maroon
+BRAND_DEEP = '#4A0620'     # the shadow end of the banner
+BRAND_HOT = '#A81545'      # the lit raspberry: gradient ends, hover edges
+ACCENT = '#F3C15E'         # the gold: prices, and the drifting discs
 CREAM = '#F1E1C8'          # the light the logo sits on
+LIGHT_ACCENT = '#B07C22'   # the gold, darkened so it reads on cream
 GOLD = ACCENT
 
 
@@ -28,10 +30,9 @@ def mix(color, other, amount):
 # Everything else comes from those four colours, so the app reads as one family:
 # the maroon is the identity, the amber is only ever money, and the neutrals are
 # the maroon mixed towards the warm mid instead of towards a grey.
-BRAND_DEEP = mix(BRAND, '#000000', 0.66)      # the wash behind the logo
-BRAND_LIFT = mix(BRAND, '#FFFFFF', 0.14)      # the lit stop in the maroon gradients
-BRAND_BRIGHT = mix(BRAND, '#FFFFFF', 0.26)    # the warm end of a gradient
-BRAND_HOT = mix(BRAND, '#FFFFFF', 0.10)       # the accent on the light theme
+BRAND_LIFT = mix(BRAND, '#FFFFFF', 0.12)      # the lit stop in the maroon gradients
+BRAND_BRIGHT = mix(BRAND, '#FFFFFF', 0.24)    # the warm end of a gradient
+BRAND_MID = '#6B0A2C'                         # the middle of the banner's own gradient
 
 # Design tokens (used by every screen, so nothing invents its own size):
 #   type   11 field label · 12 meta · 13 body · 15 card title · 17 section title
@@ -39,36 +40,36 @@ BRAND_HOT = mix(BRAND, '#FFFFFF', 0.10)       # the accent on the light theme
 #   space  4 · 8 · 12 · 16 · 24 · 32   radius 16 panel/card · 12 inset · 10 control
 #   height 36 control/button · 44 input · 54 page tab
 DARK = dict(
-    bg=mix('#170C10', BRAND_DEEP, 0.35), rail=mix('#221619', BRAND_DEEP, 0.30),
-    panel=mix('#281B1E', BRAND_DEEP, 0.28), inset=mix('#332427', BRAND_DEEP, 0.22),
-    edge=mix(WARM, '#FFFFFF', 0.30),
+    bg=mix('#170C10', BRAND_DEEP, 0.45), rail=mix('#221619', BRAND_DEEP, 0.40),
+    panel=mix('#281B1E', BRAND_DEEP, 0.38), inset=mix('#332427', BRAND_DEEP, 0.32),
+    edge=mix(BRAND_HOT, '#FFFFFF', 0.28),
     text=CREAM, muted=mix(CREAM, '#2A1D20', 0.55),
-    accent=ACCENT, brand=BRAND, brand_deep=BRAND_DEEP,
-    hover=mix('#3A2A2D', BRAND_DEEP, 0.20), soft=mix('#221619', BRAND_DEEP, 0.30),
-    shadow=150, art_a=mix('#221619', BRAND_DEEP, 0.30), art_b=BRAND_DEEP,
-    hot=BRAND, pink=mix(CREAM, BRAND_LIFT, 0.35), brand_lift=BRAND_LIFT,
+    accent=ACCENT, brand=BRAND, brand_deep=BRAND_DEEP, brand_mid=BRAND_MID,
+    hover=mix('#3A2A2D', BRAND_DEEP, 0.30), soft=mix('#221619', BRAND_DEEP, 0.40),
+    shadow=150, art_a=mix('#221619', BRAND_DEEP, 0.40), art_b=BRAND_DEEP,
+    hot=BRAND_HOT, pink=mix(CREAM, BRAND_LIFT, 0.35), brand_lift=BRAND_LIFT,
     brand_bright=BRAND_BRIGHT, brand_hot=BRAND_HOT,
-    frame=mix(WARM, '#FFFFFF', 0.30), chrome_a=BRAND_DEEP, chrome_b=BRAND_DEEP,
-    chrome_edge='rgba(205, 139, 86, 120)',
-    foot_a=mix('#281B1E', BRAND_DEEP, 0.28), foot_b=mix('#221619', BRAND_DEEP, 0.30),
-    foot_edge='rgba(205, 139, 86, 170)',
-    band_a=BRAND_DEEP, band_b=mix('#281B1E', BRAND_DEEP, 0.28),
-    band_c=mix('#170C10', BRAND_DEEP, 0.35),
+    frame=mix(BRAND_HOT, '#FFFFFF', 0.28), chrome_a=BRAND_DEEP, chrome_b=BRAND_DEEP,
+    chrome_edge='rgba(168, 21, 69, 130)',
+    foot_a=mix('#281B1E', BRAND_DEEP, 0.38), foot_b=mix('#221619', BRAND_DEEP, 0.40),
+    foot_edge='rgba(168, 21, 69, 170)',
+    band_a=BRAND_DEEP, band_b=mix('#281B1E', BRAND_DEEP, 0.38),
+    band_c=mix('#170C10', BRAND_DEEP, 0.45),
     band_text=CREAM, band_meta=mix(CREAM, '#2A1D20', 0.35),
-    card_b=mix('#221619', BRAND_DEEP, 0.30),
+    card_b=mix('#221619', BRAND_DEEP, 0.40),
 )
 LIGHT = dict(
     bg='#F8F1E8', rail='#FFFFFF', panel='#FFFFFF',
-    inset=mix(CREAM, '#FFFFFF', 0.55), edge=mix(WARM, '#FFFFFF', 0.45),
+    inset=mix(CREAM, '#FFFFFF', 0.55), edge=mix(BRAND_HOT, '#FFFFFF', 0.62),
     text='#2A1015', muted=mix(BRAND_DEEP, CREAM, 0.42),
-    accent=mix(ACCENT, '#7A3A12', 0.42), brand=BRAND, brand_deep=BRAND_DEEP,
+    accent=LIGHT_ACCENT, brand=BRAND, brand_deep=BRAND_DEEP, brand_mid=BRAND_MID,
     hover=mix(CREAM, '#FFFFFF', 0.35), soft=mix(CREAM, '#FFFFFF', 0.55),
-    shadow=60, art_a='#FDF7F0', art_b=mix(CREAM, WARM, 0.30),
+    shadow=60, art_a='#FDF7F0', art_b=mix(CREAM, BRAND_HOT, 0.22),
     hot=BRAND_HOT, pink=mix(CREAM, BRAND_LIFT, 0.30), brand_lift=BRAND_LIFT,
     brand_bright=BRAND_BRIGHT, brand_hot=BRAND_HOT,
     frame=BRAND, chrome_a=BRAND, chrome_b=BRAND_DEEP, chrome_edge=BRAND_DEEP,
     foot_a='#FFFFFF', foot_b=mix(CREAM, '#FFFFFF', 0.60),
-    foot_edge='rgba(205, 139, 86, 90)',
+    foot_edge='rgba(176, 124, 34, 90)',
     band_a=mix(CREAM, BRAND_LIFT, 0.18), band_b='#F8F1E8', band_c='#FFFFFF',
     band_text=BRAND_DEEP, band_meta=mix(BRAND_DEEP, CREAM, 0.42),
     card_b='#FBF3EA',
