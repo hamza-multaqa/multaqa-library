@@ -35,7 +35,7 @@ import updater
 
 APP_NAME = 'مكتبة الملتقى'
 APP_TAG = 'معاً .. نحو مستقبل أفضل'
-VERSION = '1.4'
+VERSION = '1.5'
 DUPLEX, SIMPLEX = 'وجهين', 'وجه واحد'
 # The calendar the footer writes and every report range is read in.
 MONTHS = ['كانون الثاني', 'شباط', 'آذار', 'نيسان', 'أيار', 'حزيران', 'تموز', 'آب',
@@ -1689,59 +1689,6 @@ class UpdateWorker(QThread):
                 self.failed.emit('ما قدرنا نتحقق من التحديث.')
 
 
-class UpdateToast(QFrame):
-    """A card at the bottom of the window when a new build is downloaded and checked.
-
-    It floats over the page, so no approved screen changes shape: ignoring it hides
-    the card, and the download still installs itself when the app closes.
-    """
-
-    def __init__(self, app):
-        super().__init__(app.centralWidget())
-        self.app = app
-        self.setObjectName('Card')
-        self.setLayoutDirection(Qt.RightToLeft)
-        shadow(self, 30, 10)
-        row = QHBoxLayout(self)
-        row.setContentsMargins(16, 12, 16, 12)
-        row.setSpacing(10)
-        self.note = label('', 'CardTitle')
-        self.note.setWordWrap(True)
-        row.addWidget(self.note, 1)
-        now = QPushButton('حدّث هسة')
-        now.setObjectName('Brand')
-        now.setFixedHeight(34)
-        now.setCursor(Qt.PointingHandCursor)
-        now.clicked.connect(self.app.install_update)
-        row.addWidget(now)
-        later = QPushButton('لاحقاً')
-        later.setObjectName('Ghost')
-        later.setFixedHeight(34)
-        later.setCursor(Qt.PointingHandCursor)
-        later.clicked.connect(self.hide)
-        row.addWidget(later)
-        self.hide()
-
-    def offer(self, release):
-        text = f"نسخة جديدة {release['version']} جاهزة — تتثبت لما تسكّر البرنامج."
-        if release.get('notes'):
-            text = f"{text}\n{release['notes']}"
-        self.note.setText(text)
-        self.fit()
-        self.show()
-        self.raise_()
-
-    def fit(self):
-        parent = self.parentWidget()
-        if parent is None:
-            return
-        self.setFixedWidth(max(440, min(640, parent.width() - 120)))
-        self.adjustSize()
-        # clear of the footer bar, so the clock and الإعدادات stay readable behind it
-        self.move((parent.width() - self.width()) // 2,
-                  max(0, parent.height() - self.height() - 58))
-
-
 class App(QMainWindow):
     def __init__(self, catalog):
         super().__init__()
@@ -1799,6 +1746,7 @@ class App(QMainWindow):
         if not self.books and self.importer.books:
             # an empty library opens where the books are downloaded from
             self.route('books')
+        self.announce_applied_update()
         self.clock = QTimer(self)
         self.clock.timeout.connect(self.tick)
         self.clock.start(20000)
@@ -1809,7 +1757,6 @@ class App(QMainWindow):
         self.update_status = ''
         self.update_ready = None
         self.update_worker = None
-        self.update_toast = None
         self.updating = False
         updater.clear_leftovers()
         QTimer.singleShot(4000, self.check_updates_quietly)
@@ -1850,8 +1797,6 @@ class App(QMainWindow):
         super().resizeEvent(event)
         for handle in getattr(self, 'handles', []):
             handle.place(self.width(), self.height())
-        if self.update_toast is not None and self.update_toast.isVisible():
-            self.update_toast.fit()
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -1875,6 +1820,9 @@ class App(QMainWindow):
         # and nothing changed under his hands while the counter was busy.
         if self.update_ready and not self.updating and updater.running_exe() is not None:
             self.updating = updater.apply(Path(self.update_ready['exe']), relaunch=False)
+            if self.updating:
+                # the next start compares this with VERSION: a swap that failed says nothing
+                updater.mark_applied(self.update_ready['version'])
         super().closeEvent(event)
 
     def release_field_focus(self):
@@ -1914,6 +1862,16 @@ class App(QMainWindow):
                 page.deleteLater()
 
     # -------------------------------------------------------------- updates
+    def announce_applied_update(self):
+        """A build a swap installed says one line on home. Nothing else happens."""
+        version = updater.take_applied()
+        if not version or version != VERSION:
+            return
+        page = self.pages.get('home')
+        tell = getattr(page, 'show_updated', None)
+        if tell is not None:
+            tell(VERSION)
+
     def check_updates_quietly(self):
         """The startup look: no window, no message, and nothing at all without a link."""
         if self.update_auto and self.update_url.strip():
@@ -1959,44 +1917,13 @@ class App(QMainWindow):
                     pass        # the page was rebuilt with the new palette
 
     def update_failed(self, message):
-        """A look that produced no new build. A copy already staged stays staged."""
+        """A look that produced no new build: the old build keeps working, the log says why."""
         self.say_update(message)
-        if self.update_ready is None and self.update_toast is not None:
-            self.update_toast.hide()
 
     def update_downloaded(self, release):
-        """A checked copy is on disk: offer it, and it also installs on exit."""
+        """A checked copy is on disk. Nobody is asked: it installs when the app closes."""
         self.update_ready = release
-        self.say_update(f"نسخة {release['version']} نزلت وجاهزة — تتثبت لما تسكّر البرنامج،"
-                        f' أو اضغط «حدّث هسة».')
-        toast = self.ensure_toast()
-        toast.offer(release)
-
-    def ensure_toast(self):
-        if self.update_toast is None:
-            self.update_toast = UpdateToast(self)
-        return self.update_toast
-
-    def install_update(self):
-        """Close and let the batch file swap the EXE, then open the new build."""
-        release = self.update_ready
-        if not release or self.updating:
-            return
-        if updater.running_exe() is None:
-            QMessageBox.information(self, 'التحديث',
-                                    'هذا تشغيل من الكود المصدري، فما ينبدل ملف EXE.\n'
-                                    'ابنِ البرنامج بـ «ابنِ_البرنامج_على_ويندوز.bat» وبعدها يشتغل التحديث.')
-            return
-        self.updating = True
-        if not updater.apply(Path(release['exe']), relaunch=True):
-            self.updating = False
-            QMessageBox.warning(self, 'تعذّر التحديث',
-                                'ما قدرنا نبدّل الملف. سكّر البرنامج وافتحه من جديد، '
-                                'وإذا تكرر الشي شوف الملف update.log بمجلد البيانات.')
-            return
-        if self.update_toast is not None:
-            self.update_toast.hide()
-        self.close()
+        self.say_update(f"نسخة {release['version']} نزلت — تتثبت لحالها لما تسكّر البرنامج.")
 
     def set_update_url(self, url):
         """Save the manifest address, or clear it to stop asking."""
@@ -2004,8 +1931,6 @@ class App(QMainWindow):
         self.update_url = url
         if not url:
             self.update_ready = None
-            if self.update_toast is not None:
-                self.update_toast.hide()
 
     def set_update_auto(self, on):
         self.catalog.set_setting('update_auto', '1' if on else '0')
@@ -2339,6 +2264,10 @@ class HomePage(QWidget):
         self.hero = Hero(self.search_books, light=app.theme_name == 'light', variant=HERO_STYLE,
                          on_type=self.typed)
         box.addWidget(self.hero, 1)
+        # one passive line after a silent update, gone on its own: nothing to press
+        self.updated_note = label('', 'Muted', align=Qt.AlignCenter)
+        self.updated_note.hide()
+        box.addWidget(self.updated_note)
         self.popup = None
         tiles = QHBoxLayout()
         tiles.setContentsMargins(0, 0, 0, 0)
@@ -2366,6 +2295,12 @@ class HomePage(QWidget):
         box.addLayout(tiles)
         box.addWidget(GlowRule())
         box.addWidget(self.build_bar())
+
+    def show_updated(self, version):
+        """Say the new version for a few seconds, then take the line away again."""
+        self.updated_note.setText(f'تم التحديث إلى {version}')
+        self.updated_note.show()
+        QTimer.singleShot(9000, self.updated_note.hide)
 
     @staticmethod
     def divider():

@@ -303,6 +303,38 @@ def apply(new_exe, target=None, relaunch=False):
     return True
 
 
+# --------------------------------------------------------------------- applied
+def applied_path():
+    return store.APP_HOME / 'applied_update.txt'
+
+
+def mark_applied(version):
+    """Remember which build the swap is putting in place, so the next start can say so.
+
+    Written before the window closes, read once on the next start. If the swap then
+    fails, the file names a version this build is not, and the start drops it silently.
+    """
+    try:
+        path = applied_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(str(version), encoding='utf-8')
+    except Exception:
+        pass
+
+
+def take_applied():
+    """The version a finished swap installed, once. Empty when there is nothing to say."""
+    path = applied_path()
+    try:
+        if not path.is_file():
+            return ''
+        version = path.read_text(encoding='utf-8').strip()
+        path.unlink(missing_ok=True)
+        return version
+    except Exception:
+        return ''
+
+
 def clear_leftovers():
     """Drop half-downloads and staged copies left by an update that never finished."""
     exe = running_exe()
