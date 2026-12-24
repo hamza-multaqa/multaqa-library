@@ -35,7 +35,7 @@ import updater
 
 APP_NAME = 'مكتبة الملتقى'
 APP_TAG = 'معاً .. نحو مستقبل أفضل'
-VERSION = '1.5'
+VERSION = '1.6'
 DUPLEX, SIMPLEX = 'وجهين', 'وجه واحد'
 # The calendar the footer writes and every report range is read in.
 MONTHS = ['كانون الثاني', 'شباط', 'آذار', 'نيسان', 'أيار', 'حزيران', 'تموز', 'آب',
@@ -1746,7 +1746,7 @@ class App(QMainWindow):
         if not self.books and self.importer.books:
             # an empty library opens where the books are downloaded from
             self.route('books')
-        self.announce_applied_update()
+        self.report_apply_result()
         self.clock = QTimer(self)
         self.clock.timeout.connect(self.tick)
         self.clock.start(20000)
@@ -1819,10 +1819,8 @@ class App(QMainWindow):
         # An update he put off installs on the way out: the next start is the new build,
         # and nothing changed under his hands while the counter was busy.
         if self.update_ready and not self.updating and updater.running_exe() is not None:
-            self.updating = updater.apply(Path(self.update_ready['exe']), relaunch=False)
-            if self.updating:
-                # the next start compares this with VERSION: a swap that failed says nothing
-                updater.mark_applied(self.update_ready['version'])
+            self.updating = updater.apply(Path(self.update_ready['exe']), relaunch=False,
+                                          version=self.update_ready['version'])
         super().closeEvent(event)
 
     def release_field_focus(self):
@@ -1862,15 +1860,26 @@ class App(QMainWindow):
                 page.deleteLater()
 
     # -------------------------------------------------------------- updates
-    def announce_applied_update(self):
-        """A build a swap installed says one line on home. Nothing else happens."""
-        version = updater.take_applied()
-        if not version or version != VERSION:
+    def report_apply_result(self):
+        """What the last hand-off did, said once on home: a version, or a reason."""
+        result = updater.take_apply_result()
+        if not result:
             return
+        version = str(result.get('version') or '')
         page = self.pages.get('home')
-        tell = getattr(page, 'show_updated', None)
-        if tell is not None:
-            tell(VERSION)
+        if version and version == VERSION:
+            # the build that is starting is the one the helper put in place
+            tell = getattr(page, 'show_updated', None)
+            if tell is not None:
+                tell(VERSION)
+            return
+        message = str(result.get('message') or '').strip()
+        if not message:
+            message = 'ما قدرنا نثبّت التحديث — البرنامج بعده على نسخته القديمة.'
+        self.say_update(message)
+        warn = getattr(page, 'show_update_failed', None)
+        if warn is not None:
+            warn(message)
 
     def check_updates_quietly(self):
         """The startup look: no window, no message, and nothing at all without a link."""
@@ -2268,6 +2277,10 @@ class HomePage(QWidget):
         self.updated_note = label('', 'Muted', align=Qt.AlignCenter)
         self.updated_note.hide()
         box.addWidget(self.updated_note)
+        # the same place says it out loud when the update could not be installed
+        self.update_warn = label('', 'CardTitle', align=Qt.AlignCenter, wrap=True)
+        self.update_warn.hide()
+        box.addWidget(self.update_warn)
         self.popup = None
         tiles = QHBoxLayout()
         tiles.setContentsMargins(0, 0, 0, 0)
@@ -2301,6 +2314,12 @@ class HomePage(QWidget):
         self.updated_note.setText(f'تم التحديث إلى {version}')
         self.updated_note.show()
         QTimer.singleShot(9000, self.updated_note.hide)
+
+    def show_update_failed(self, message):
+        """The update did not install: one sentence, no dialog, gone in a while."""
+        self.update_warn.setText(message)
+        self.update_warn.show()
+        QTimer.singleShot(15000, self.update_warn.hide)
 
     @staticmethod
     def divider():

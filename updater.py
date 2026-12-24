@@ -11,6 +11,7 @@ Everything here is best effort. No internet, a dead link, a bad manifest or a fo
 that refuses the new file must leave the app starting exactly as it was: every
 failure is a sentence, never a half-installed program.
 """
+import base64
 import hashlib
 import json
 import os
@@ -266,6 +267,134 @@ def stage(release, progress=None):
 
 
 # --------------------------------------------------------------------- swap
+PS_BODY = r"""
+$stage = "$target.new"
+$old = "$target.previous.exe"
+
+function Say([string]$text) {
+    try {
+        Add-Content -LiteralPath $log -Value ("[{0}] {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $text) -Encoding UTF8
+    } catch { }
+}
+
+function Finish([string]$state, [string]$step, [string]$message) {
+    try {
+        $data = [ordered]@{
+            state = $state
+            step = $step
+            message = $message
+            version = $version
+            at = (Get-Date).ToString('o')
+        }
+        [IO.File]::WriteAllText($status, ($data | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
+    } catch { }
+    Say ("finish {0}/{1}: {2}" -f $state, $step, $message)
+    if ($state -eq 'ok' -and $relaunch) {
+        try { Start-Process -FilePath $target } catch { }
+    }
+    exit 0
+}
+
+Say ("helper started: pid=$appPid version=$version")
+Say ("target=$target")
+
+# 1. the window must be gone. Wait on the exact process id, never on a name:
+#    a onefile build has two processes under the same image name.
+$deadline = (Get-Date).AddSeconds(120)
+while ($true) {
+    $alive = Get-Process -Id $appPid -ErrorAction SilentlyContinue
+    if (-not $alive) { break }
+    if ((Get-Date) -gt $deadline) {
+        Finish 'failed' 'wait' 'البرنامج بعده مفتوح، فما نبدّل الملف. سكّره وافتحه من جديد.'
+    }
+    Start-Sleep -Milliseconds 400
+}
+Say 'app exited'
+
+# 2. put a copy of the new build beside the target, so the last step is a rename
+#    inside one folder and never a copy across volumes.
+$copied = $false
+for ($i = 1; $i -le 40; $i++) {
+    try {
+        Copy-Item -LiteralPath $new -Destination $stage -Force
+        $copied = $true
+        break
+    } catch {
+        Say ("copy attempt {0} failed: {1}" -f $i, $_.Exception.Message)
+        Start-Sleep -Milliseconds 500
+    }
+}
+if (-not $copied) {
+    Finish 'failed' 'copy' 'ما قدرنا نكتب النسخة الجديدة بجانب البرنامج. تاكد من صلاحيات المجلد ومن مضاد الفيروسات.'
+}
+Say 'staged beside the target'
+
+# 3. keep the build being replaced, then swap the files
+try { Copy-Item -LiteralPath $target -Destination $old -Force } catch { Say ("backup failed: {0}" -f $_.Exception.Message) }
+
+$done = $false
+$lastError = ''
+for ($i = 1; $i -le 40; $i++) {
+    try {
+        [IO.File]::Replace($stage, $target, $null, $true)
+        $done = $true
+        break
+    } catch {
+        $lastError = $_.Exception.Message
+        try {
+            Move-Item -LiteralPath $stage -Destination $target -Force
+            $done = $true
+            break
+        } catch {
+            $lastError = $_.Exception.Message
+        }
+        Start-Sleep -Milliseconds 500
+    }
+}
+if (-not $done) {
+    Finish 'failed' 'replace' ("ما قدرنا نبدّل الملف: " + $lastError)
+}
+
+try { Remove-Item -LiteralPath $new -Force -ErrorAction SilentlyContinue } catch { }
+Say 'replaced ok'
+Finish 'ok' 'done' 'تم تثبيت التحديث.'
+"""
+
+
+def _ps_quote(text):
+    return "'" + str(text).replace("'", "''") + "'"
+
+
+def helper_script(exe, new_exe, pid, relaunch, version):
+    """The whole hand-off as one PowerShell script: paths travel as literals.
+
+    Encoded as UTF-16 and passed with -EncodedCommand, so an Arabic folder never
+    meets a console codepage and there is no quoting to get wrong.
+    """
+    head = ''.join([
+        '$target = ' + _ps_quote(exe) + '\n',
+        '$new = ' + _ps_quote(new_exe) + '\n',
+        '$appPid = ' + str(int(pid)) + '\n',
+        '$relaunch = ' + ('$true' if relaunch else '$false') + '\n',
+        '$log = ' + _ps_quote(log_path()) + '\n',
+        '$status = ' + _ps_quote(status_path()) + '\n',
+        '$version = ' + _ps_quote(version) + '\n',
+    ])
+    return head + PS_BODY
+
+
+def _short_path(path):
+    """The 8.3 name, so the batch fallback never carries Arabic through cmd."""
+    try:
+        import ctypes
+        buffer = ctypes.create_unicode_buffer(1024)
+        if ctypes.windll.kernel32.GetShortPathNameW(str(path), buffer, 1024):
+            return buffer.value
+    except Exception:
+        pass
+    return str(path)
+
+
 def write_swap_script():
     script = updates_dir() / 'apply_update.bat'
     # ASCII only, no BOM: cmd reads this file in the console codepage.
@@ -273,11 +402,78 @@ def write_swap_script():
     return script
 
 
-def apply(new_exe, target=None, relaunch=False):
-    """Start the swap and let the caller close the window.
+def start_powershell_helper(exe, new_exe, relaunch, version):
+    try:
+        script = helper_script(exe, new_exe, os.getpid(), relaunch, version)
+        encoded = base64.b64encode(script.encode('utf-16-le')).decode('ascii')
+        command = ('powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass '
+                   '-EncodedCommand ' + encoded)
+        subprocess.Popen(command, creationflags=subprocess.DETACHED_PROCESS
+                         | subprocess.CREATE_NO_WINDOW, close_fds=True,
+                         cwd=str(Path(exe).parent))
+    except OSError as error:
+        note(f'cannot start the powershell helper: {error}')
+        return False
+    note('powershell helper started')
+    return True
+
+
+def start_batch_helper(exe, new_exe, relaunch):
+    try:
+        script = write_swap_script()
+    except OSError as error:
+        note(f'cannot write the swap script: {error}')
+        return False
+    target, staged, log = _short_path(exe), _short_path(new_exe), _short_path(log_path())
+    command = f'cmd.exe /S /c ""{script}" "{target}" "{staged}" {os.getpid()} ' \
+              f'{"1" if relaunch else "0"}" "{log}""'
+    note('trying the batch fallback')
+    try:
+        subprocess.Popen(command, creationflags=subprocess.DETACHED_PROCESS
+                         | subprocess.CREATE_NEW_PROCESS_GROUP, close_fds=True,
+                         cwd=str(Path(exe).parent))
+    except OSError as error:
+        note(f'cannot start the swap script: {error}')
+        return False
+    return True
+
+
+def status_path():
+    return updates_dir() / 'apply.json'
+
+
+def write_status(data):
+    try:
+        path = status_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
+    except OSError:
+        pass
+
+
+def take_apply_result():
+    """What the last hand-off ended up doing: read once, by the next start."""
+    path = status_path()
+    try:
+        if not path.is_file():
+            return None
+        data = json.loads(path.read_text(encoding='utf-8'))
+        path.unlink(missing_ok=True)
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return None
+
+
+def apply(new_exe, target=None, relaunch=False, version=''):
+    """Hand the swap to a helper and let the caller close the window.
 
     Returns False when there is nothing safe to swap: running from source, a missing
-    download, or a platform without the batch hand-off.
+    download, or a platform that cannot start a helper. Whatever the helper then does
+    is written to the status file, and the next start shows it in the app.
     """
     exe = Path(target) if target else running_exe()
     new_exe = Path(new_exe)
@@ -285,54 +481,11 @@ def apply(new_exe, target=None, relaunch=False):
         return False
     if os.name != 'nt':
         return False
-    try:
-        script = write_swap_script()
-    except OSError as error:
-        note(f'cannot write the swap script: {error}')
-        return False
-    command = f'cmd.exe /S /c ""{script}" "{exe}" "{new_exe}" {os.getpid()} ' \
-              f'{"1" if relaunch else "0"}" "{log_path()}""'
-    note(f'handing over to the swap script (relaunch={bool(relaunch)})')
-    try:
-        subprocess.Popen(command, creationflags=subprocess.DETACHED_PROCESS
-                         | subprocess.CREATE_NEW_PROCESS_GROUP, close_fds=True,
-                         cwd=str(exe.parent))
-    except OSError as error:
-        note(f'cannot start the swap script: {error}')
-        return False
-    return True
-
-
-# --------------------------------------------------------------------- applied
-def applied_path():
-    return store.APP_HOME / 'applied_update.txt'
-
-
-def mark_applied(version):
-    """Remember which build the swap is putting in place, so the next start can say so.
-
-    Written before the window closes, read once on the next start. If the swap then
-    fails, the file names a version this build is not, and the start drops it silently.
-    """
-    try:
-        path = applied_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(str(version), encoding='utf-8')
-    except Exception:
-        pass
-
-
-def take_applied():
-    """The version a finished swap installed, once. Empty when there is nothing to say."""
-    path = applied_path()
-    try:
-        if not path.is_file():
-            return ''
-        version = path.read_text(encoding='utf-8').strip()
-        path.unlink(missing_ok=True)
-        return version
-    except Exception:
-        return ''
+    write_status(dict(state='pending', step='start', message='', version=str(version or '')))
+    note(f'handing over to the update helper (relaunch={bool(relaunch)}, version={version})')
+    if start_powershell_helper(exe, new_exe, relaunch, version):
+        return True
+    return start_batch_helper(exe, new_exe, relaunch)
 
 
 def clear_leftovers():
