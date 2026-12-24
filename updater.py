@@ -17,12 +17,14 @@ import json
 import os
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import time
+import urllib.request
 from pathlib import Path
-from urllib.error import URLError
-from urllib.request import Request, urlopen
+from urllib.error import HTTPError, URLError
+from urllib.request import Request
 
 import store
 
@@ -30,8 +32,9 @@ import store
 # in الإعدادات asks this one, so a new PC needs no setup at all. Empty means off.
 DEFAULT_MANIFEST_URL = 'https://github.com/hamza-multaqa/multaqa-library/releases/latest/download/update.json'
 
-CHECK_TIMEOUT = 10                  # seconds to wait for the manifest itself
-DOWNLOAD_TIMEOUT = 30               # per read while the EXE comes down
+CHECK_TIMEOUT = 30                  # seconds to wait for the manifest itself
+DOWNLOAD_TIMEOUT = 60               # per read while the EXE comes down
+RETRY_PAUSE = 1.0                   # between the two attempts
 CHUNK = 256 * 1024
 MAX_BYTES = 400 * 1024 * 1024       # a onefile build is ~60 MB; anything near this is wrong
 USER_AGENT = 'MultaqaLibrary-updater'
@@ -129,22 +132,146 @@ def parse_manifest(raw):
                 notes=str(data.get('notes') or '').strip())
 
 
-def fetch(url, timeout=CHECK_TIMEOUT):
-    """Read and validate the manifest at `url`."""
-    request = Request(url, headers={'User-Agent': USER_AGENT, 'Cache-Control': 'no-cache'})
+def system_proxies():
+    """The proxy this machine is set up for: the environment, then the Windows registry."""
     try:
-        with urlopen(request, timeout=timeout) as response:
-            status = getattr(response, 'status', None)
-            if status not in (None, 200):
-                note(f'manifest answered {status}: {url}')
-                raise UpdateError(f'رابط التحديث رجّع {status} — تأكد إنه صحيح ومفتوح.')
-            raw = response.read(64 * 1024)
-    except UpdateError:
-        raise
-    except (URLError, OSError, ValueError) as error:
-        note(f'manifest unreachable: {type(error).__name__}: {error}')
-        raise UpdateError('ما قدرنا نوصل لرابط التحديث — يمكن ماكو إنترنت.')
-    return parse_manifest(raw)
+        found = urllib.request.getproxies()
+    except Exception:
+        return {}
+    return {name: value for name, value in found.items() if value}
+
+
+def blob_as_pem(blob):
+    """A certificate blob from the Windows registry as PEM, header and all."""
+    try:
+        data = bytes(blob)
+    except Exception:
+        return ''
+    if data[:1] != b'\x30' and len(data) > 12 and data[12:13] == b'\x30':
+        data = data[12:]              # the registry keeps a short header before the DER
+    if data[:1] != b'\x30':
+        return ''
+    body = base64.encodebytes(data).decode('ascii')
+    return '-----BEGIN CERTIFICATE-----\n' + body + '-----END CERTIFICATE-----\n'
+
+
+def user_root_certificates():
+    """The trusted roots in the current user's Windows store.
+
+    Python trusts the machine's roots. A security suite that inspects HTTPS installs its
+    own root for the user, and without it every connection from this program is refused
+    with a certificate error while the browser on the same PC opens the same address.
+    """
+    if os.name != 'nt':
+        return []
+    try:
+        import winreg
+    except Exception:
+        return []
+    found = []
+    try:
+        root = winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                              r'Software\Microsoft\SystemCertificates\Root\Certificates')
+    except OSError:
+        return []
+    try:
+        index = 0
+        while True:
+            try:
+                name = winreg.EnumKey(root, index)
+            except OSError:
+                break
+            index += 1
+            try:
+                with winreg.OpenKey(root, name + r'\Blob') as key:
+                    blob, _ = winreg.QueryValueEx(key, 'Blob')
+            except OSError:
+                continue
+            pem = blob_as_pem(blob)
+            if pem:
+                found.append(pem)
+    finally:
+        try:
+            root.Close()
+        except Exception:
+            pass
+    return found
+
+
+def ssl_context():
+    """A verified context that also trusts the roots this user's own store carries."""
+    context = ssl.create_default_context()
+    extra = user_root_certificates()
+    for pem in extra:
+        try:
+            context.load_verify_locations(cadata=pem)
+        except (ssl.SSLError, ValueError):
+            continue
+    if extra:
+        note(f'trusted {len(extra)} certificate(s) from the user store')
+    return context
+
+
+def opener():
+    """One opener for the manifest and the download: this machine's proxy and roots."""
+    return urllib.request.build_opener(
+        urllib.request.ProxyHandler(system_proxies()),
+        urllib.request.HTTPSHandler(context=ssl_context()))
+
+
+def describe(error):
+    """The failure with the cause inside it: a URLError keeps its real reason nested."""
+    reason = getattr(error, 'reason', None)
+    if reason is not None and reason is not error:
+        return f'{type(error).__name__}: {error} ({type(reason).__name__}: {reason})'
+    return f'{type(error).__name__}: {error}'
+
+
+def connection_sentence(error):
+    """One Arabic sentence that names what actually went wrong."""
+    text = describe(error).lower()
+    if 'certificate' in text or 'ssl' in text:
+        return 'شهادة الأمان مرفوضة — يمكن برنامج حماية يفحص الاتصال.'
+    if 'timed out' in text or 'timeout' in text:
+        return 'الاتصال بطيء وانتهت المدة — جرّب بعد شوي.'
+    if 'name or service' in text or 'getaddrinfo' in text or 'nodename' in text:
+        return 'ما لقينا عنوان الرابط — يمكن DNS أو إنترنت.'
+    if 'tunnel' in text or 'proxy' in text or '407' in text:
+        return 'الوكيل (proxy) رفض الاتصال.'
+    return 'ما قدرنا نوصل لرابط التحديث — التفاصيل بدفتر update.log.'
+
+
+def fetch(url, timeout=None):
+    """Read and validate the manifest, asking twice before giving up.
+
+    A shop PC behind a proxy, a filtering DNS or a security suite that inspects HTTPS
+    fails here in ways that look identical from the outside, so every attempt writes its
+    own exception to update.log and the sentence on screen names the cause.
+    """
+    last = None
+    for attempt in (1, 2):
+        request = Request(url, headers={'User-Agent': USER_AGENT, 'Cache-Control': 'no-cache'})
+        try:
+            with opener().open(request, timeout=timeout or CHECK_TIMEOUT) as response:
+                status = getattr(response, 'status', None)
+                if status not in (None, 200):
+                    note(f'manifest answered {status}: {url}')
+                    raise UpdateError(f'رابط التحديث رجّع {status} — تأكد إنه صحيح ومفتوح.')
+                raw = response.read(64 * 1024)
+            return parse_manifest(raw)
+        except UpdateError:
+            raise
+        except HTTPError as error:
+            note(f'manifest answered {error.code}: {url}')
+            raise UpdateError(f'رابط التحديث رجّع {error.code} — تأكد إنه صحيح ومفتوح.')
+        except (URLError, OSError, ValueError) as error:
+            last = error
+            note(f'manifest attempt {attempt} failed: {describe(error)}')
+            if attempt == 1:
+                time.sleep(RETRY_PAUSE)
+    note(f'manifest unreachable: {describe(last)} | '
+         f'proxy={system_proxies() or "none"} | url={url}')
+    raise UpdateError(connection_sentence(last))
 
 
 # --------------------------------------------------------------------- download
@@ -170,36 +297,43 @@ def download(release, target, progress=None):
     # One part file per process: two copies of the app open at once must not write
     # into the same half-download.
     part = target.with_name(f'{target.name}.{os.getpid()}.part')
-    digest = hashlib.sha256()
-    total = 0
-    request = Request(release['url'], headers={'User-Agent': USER_AGENT})
-    try:
-        with urlopen(request, timeout=DOWNLOAD_TIMEOUT) as response, part.open('wb') as out:
-            expected = int(response.headers.get('Content-Length') or 0) or release.get('size') or 0
-            while True:
-                chunk = response.read(CHUNK)
-                if not chunk:
-                    break
-                total += len(chunk)
-                if total > MAX_BYTES:
-                    raise UpdateError('حجم الملف أكبر من المعتاد — توقفنا')
-                digest.update(chunk)
-                out.write(chunk)
-                if progress and expected:
-                    progress(min(99, 100 * total // expected))
-        if total == 0:
-            raise UpdateError('التنزيل رجع فاضي')
-        if digest.hexdigest() != release['sha256']:
-            raise UpdateError('الملف المنزّل ما يطابق البصمة — انرفض')
-        os.replace(part, target)
-    except UpdateError:
-        part.unlink(missing_ok=True)
-        raise
-    except (URLError, OSError, ValueError) as error:
-        part.unlink(missing_ok=True)
-        note(f'download failed: {type(error).__name__}: {error}')
-        raise UpdateError('تعذّر تنزيل التحديث')
-    return target
+    last = None
+    for attempt in (1, 2):
+        digest = hashlib.sha256()
+        total = 0
+        request = Request(release['url'], headers={'User-Agent': USER_AGENT})
+        try:
+            with opener().open(request, timeout=DOWNLOAD_TIMEOUT) as response, \
+                    part.open('wb') as out:
+                expected = int(response.headers.get('Content-Length') or 0) or release.get('size') or 0
+                while True:
+                    chunk = response.read(CHUNK)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > MAX_BYTES:
+                        raise UpdateError('حجم الملف أكبر من المعتاد — توقفنا')
+                    digest.update(chunk)
+                    out.write(chunk)
+                    if progress and expected:
+                        progress(min(99, 100 * total // expected))
+            if total == 0:
+                raise UpdateError('التنزيل رجع فاضي')
+            if digest.hexdigest() != release['sha256']:
+                raise UpdateError('الملف المنزّل ما يطابق البصمة — انرفض')
+            os.replace(part, target)
+            return target
+        except UpdateError:
+            part.unlink(missing_ok=True)
+            raise
+        except (URLError, OSError, ValueError) as error:
+            part.unlink(missing_ok=True)
+            last = error
+            note(f'download attempt {attempt} failed: {describe(error)}')
+            if attempt == 1:
+                time.sleep(RETRY_PAUSE)
+    note(f'download failed: {describe(last)} | proxy={system_proxies() or "none"}')
+    raise UpdateError(connection_sentence(last))
 
 
 def versions_dir():
