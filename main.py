@@ -1646,6 +1646,16 @@ class App(QMainWindow):
         self.stack.setCurrentWidget(page)
         self.current = name
 
+    def search(self, query, limit=6):
+        """The home pill's question, answered by the books page.
+
+        The page owns the catalogue order and the matching rules, so the popup and the
+        books search can never disagree. Without the page built yet there is nothing to
+        ask: an empty list, not an exception swallowed by the Qt slot.
+        """
+        page = self.pages.get('books')
+        return page.search(query, limit) if page is not None else []
+
     def forget(self, *names):
         """Drop cached pages so they rebuild from the library as it is now."""
         for name in names:
