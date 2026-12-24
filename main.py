@@ -35,7 +35,7 @@ import updater
 
 APP_NAME = 'مكتبة الملتقى'
 APP_TAG = 'معاً .. نحو مستقبل أفضل'
-VERSION = '1.10'
+VERSION = '1.11'
 DUPLEX, SIMPLEX = 'وجهين', 'وجه واحد'
 # The calendar the footer writes and every report range is read in.
 MONTHS = ['كانون الثاني', 'شباط', 'آذار', 'نيسان', 'أيار', 'حزيران', 'تموز', 'آب',
@@ -51,13 +51,22 @@ PRINT_QUALITY = 90
 AR_FOLD = str.maketrans({'أ': 'ا', 'إ': 'ا', 'آ': 'ا', 'ٱ': 'ا', 'ة': 'ه', 'ى': 'ي',
                          'ؤ': 'و', 'ئ': 'ي', 'ـ': '', 'ﻻ': 'لا', 'ﻷ': 'لا', 'ﻹ': 'لا', 'ﻵ': 'لا'})
 DIACRITICS = re.compile('[\u0610-\u061a\u064b-\u065f\u0670\u06d6-\u06ed]')
+# What an Arabic keyboard, a paste or a right-to-left field can leave in the text that no
+# eye can see: direction marks, zero-width joiners, a non-breaking space, a soft hyphen.
+# Left in, one of them turns a word he plainly typed into a word nothing matches, and the
+# list under the pill comes up empty for a book the catalogue has.
+INVISIBLE = re.compile('[\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]')
+# The Arabic comma, semicolon and question mark, and the Latin marks that come with a paste.
+PUNCTUATION = re.compile('[\u060c\u061b\u061f.,:;!?()\[\]{}«»"`/\\|_+*=–—-]')
 SPACES = re.compile(r'\s+')
 
 
 def normalize(text):
     """Fold a search string and a book's fields to the same plain Arabic."""
-    text = DIACRITICS.sub('', str(text or ''))
+    text = INVISIBLE.sub('', str(text or ''))
+    text = DIACRITICS.sub('', text)
     text = text.translate(AR_FOLD)
+    text = PUNCTUATION.sub(' ', text)
     return SPACES.sub(' ', text).strip()
 
 
@@ -68,14 +77,55 @@ def search_words(text):
 BOOK_FIELDS = ('title', 'section', 'subject', 'grade', 'track', 'part', 'variant', 'note', 'stage')
 
 
+def bare(word):
+    """«الاحياء» and «احياء» are the same word to the man behind the counter."""
+    return word[2:] if word.startswith('ال') and len(word) > 3 else word
+
+
+def book_text(book):
+    return normalize(' '.join(str(book.get(field) or '') for field in BOOK_FIELDS))
+
+
+def words_found(haystack, words):
+    """How many of the typed words this book answers to, each word counted once."""
+    return sum(1 for word in words if word in haystack or bare(word) in haystack)
+
+
 def matches_query(book, query):
     """Every word has to appear somewhere, so «رياضيات» finds the subject and
     «السادس العلمي» finds the shelf even though the two words live apart."""
     words = search_words(query)
     if not words:
         return True
-    haystack = normalize(' '.join(str(book.get(field) or '') for field in BOOK_FIELDS))
-    return all(word in haystack for word in words)
+    return words_found(book_text(book), words) == len(words)
+
+
+def find_books(rows, query, limit=None):
+    """The catalogue's answer to what he typed, best first.
+
+    A word may land in any field, which is what finds «السادس العلمي» although the two
+    words sit apart, and «الرياضيات» without him typing the article. When that finds
+    nothing, answering "nothing" for a book the shop clearly has is worse than answering
+    with the closest rows: the same words are then tried run together, the way a name is
+    typed in a hurry. The catalogue's own order breaks every tie.
+    """
+    words = search_words(query)
+    if not words:
+        return []
+    texts = [book_text(book) for book in rows]
+    scored = []
+    for order, (book, text) in enumerate(zip(rows, texts)):
+        hits = words_found(text, words)
+        if hits:
+            scored.append((-hits, order, book))
+    if not scored:
+        joined = ''.join(words)
+        for order, (book, text) in enumerate(zip(rows, texts)):
+            if joined and joined in text.replace(' ', ''):
+                scored.append((-1, order, book))
+    scored.sort(key=lambda item: (item[0], item[1]))
+    found = [book for _, _, book in scored]
+    return found[:limit] if limit else found
 
 # Hero palette. The mockup's rose wordmark is one line to change:
 # white-and-gold is ('#FFF7F1', '#E8CFA9') with theme.GOLD for the tagline.
@@ -1622,6 +1672,12 @@ class App(QMainWindow):
             self.centralWidget().setFocus()
 
     def route(self, name):
+        # a search list left open belongs to the page it was typed on: it is a child of
+        # the window, so it would otherwise float over whatever page comes next
+        home = self.pages.get('home')
+        popup = getattr(home, 'popup', None)
+        if popup is not None:
+            popup.hide()
         for key, button in self.nav_buttons.items():
             button.setChecked(key == name or (key == 'books' and name == 'manage'))
         if name == 'viewer':
@@ -1643,14 +1699,14 @@ class App(QMainWindow):
         self.current = name
 
     def search(self, query, limit=6):
-        """The home pill's question, answered by the books page.
+        """The home pill's question, answered from the catalogue itself.
 
-        The page owns the catalogue order and the matching rules, so the popup and the
-        books search can never disagree. Without the page built yet there is nothing to
-        ask: an empty list, not an exception swallowed by the Qt slot.
+        No screen has to exist for this. The pill is usually the first thing typed
+        into, before الكتب has ever been opened, so asking a page that is not built
+        yet answered nothing at all. The rows and the matching rules are the same
+        ones the books page uses, so the popup and the page cannot disagree.
         """
-        page = self.pages.get('books')
-        return page.search(query, limit) if page is not None else []
+        return find_books(self.catalogue(), query, limit)
 
     def forget(self, *names):
         """Drop cached pages so they rebuild from the library as it is now."""
@@ -1878,16 +1934,10 @@ class App(QMainWindow):
         return None
 
     def filtered(self):
-        rows = [b for b in self.catalogue() if self.filter_grade in (ALL, b['section'])]
-        if self.filter_text.strip():
-            rows = [b for b in rows if matches_query(b, self.filter_text)]
-        return rows
-
-    def search(self, query, limit=6):
-        """The catalogue's answer to a half-typed name, for the home search pill."""
-        if not search_words(query):
-            return []
-        return [book for book in self.catalogue() if matches_query(book, query)][:limit]
+        rows = [b for b in self.catalogue() if self.filter_grade in (ALL, b.get('section'))]
+        if not self.filter_text.strip():
+            return rows
+        return find_books(rows, self.filter_text)
 
     def open_book(self, book, print_now=False):
         record = self.record_for(book)
@@ -1967,8 +2017,8 @@ class SearchRow(QPushButton):
         inner = QVBoxLayout(self)
         inner.setContentsMargins(14, 7, 14, 7)
         inner.setSpacing(0)
-        title = label(book['title'], 'SearchTitle', align=Qt.AlignLeft)
-        meta = label(book['section'], 'SearchMeta', align=Qt.AlignLeft)
+        title = label(book.get('title') or 'كتاب بلا عنوان', 'SearchTitle', align=Qt.AlignLeft)
+        meta = label(book.get('section') or '', 'SearchMeta', align=Qt.AlignLeft)
         for item in (title, meta):
             item.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         inner.addWidget(title)
@@ -2008,31 +2058,61 @@ class SearchPopup(QFrame):
             QPushButton#SearchMore:hover {{ color: {colors['text']}; }}
         """))
 
-    def show_results(self, results, corner, width, total=None):
+    def show_results(self, results, corner, width, total=None, query=''):
         while self.box.count():
             item = self.box.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
+            widget = item.widget()
+            if widget is not None:
+                # taken out of the layout is not gone: a widget that is only queued for
+                # deletion still paints at its old place over the rows that replace it
+                widget.setParent(None)
+                widget.deleteLater()
         self.rows = []
         for book in results:
-            row = SearchRow(book, self.page.choose)
+            try:
+                row = SearchRow(book, self.page.choose)
+            except Exception as error:
+                # One record the list cannot draw must not empty the whole list.
+                log_error('home search row', error)
+                continue
             self.box.addWidget(row)
             self.rows.append(row)
-        if total is not None and total > len(self.rows):
+        if not self.rows:
+            # An empty panel under the pill looks like a broken app. Say what happened.
+            words = query.strip()
+            note = label(f'ماكو كتاب باسم «{words}»' if words else 'اكتب اسم الكتاب',
+                         'SearchMeta', align=Qt.AlignLeft)
+            note.setContentsMargins(16, 14, 16, 14)
+            note.setFixedHeight(48)
+            note.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+            self.box.addWidget(note)
+        elif total is not None and total > len(self.rows):
             more = QPushButton(f'عرض كل النتائج ({total})')
             more.setObjectName('SearchMore')
             more.setCursor(Qt.PointingHandCursor)
             more.setFixedHeight(36)
             more.clicked.connect(self.page.show_all)
             self.box.addWidget(more)
-        if not self.rows:
-            self.hide()
-            return
-        self.index = 0
+        self.index = 0 if self.rows else -1
         self.restyle()
         self.mark()
+        # the height is summed here, row by row: a layout that has just been rebuilt
+        # reports nothing for widgets that have not been laid out yet, and the panel
+        # once came up a few pixels tall for exactly that reason
         self.setFixedWidth(max(320, width))
-        self.adjustSize()
+        margins = self.box.contentsMargins()
+        height = margins.top() + margins.bottom()
+        for index in range(self.box.count()):
+            widget = self.box.itemAt(index).widget()
+            if widget is not None:
+                # every child here is given its height when it is made, so the sum is
+                # exact and does not wait on a layout pass
+                fixed = widget.minimumHeight() == widget.maximumHeight()
+                height += widget.minimumHeight() if fixed else widget.sizeHint().height()
+                if index:
+                    height += self.box.spacing()
+        self.setMinimumHeight(height)
+        self.resize(max(320, width), height)
         self.move(corner)
         self.show()
         self.raise_()
@@ -2156,8 +2236,41 @@ class HomePage(QWidget):
         # only as many rows as fit under the pill, so the list never runs off the window
         room = self.window().height() - corner.y() - 18
         shown = max(1, min(6, (room - 40) // 58))
-        found = self.app.search(text, 200)
-        popup.show_results(found[:shown], corner, field.width(), total=len(found))
+        try:
+            found = self.app.search(text, 200)
+        except Exception as error:
+            # The pill is the first thing he types into; a failure here used to leave
+            # the strip open with nothing in it and no trace of why.
+            log_error('home search', error)
+            found = []
+        if not found:
+            self.note_empty(text)
+        popup.show_results(found[:shown], corner, field.width(), total=len(found), query=text)
+
+    def note_empty(self, text):
+        """A search that finds nothing has to leave a trace.
+
+        The window has no console, so a failure inside the pill is invisible on his
+        machine and unfixable from here. errors.log is the one place the reason can
+        survive until he sends it on.
+        """
+        seen = getattr(self, 'empty_seen', None)
+        if seen is None:
+            seen = self.empty_seen = set()
+        if text in seen:
+            return
+        seen.add(text)
+        try:
+            path = store.APP_HOME / 'errors.log'
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open('a', encoding='utf-8') as handle:
+                handle.write(f'[{datetime.now():%Y-%m-%d %H:%M:%S}] home search found nothing\n')
+                handle.write(f'query={text!r}\nwords={search_words(text)!r}\n'
+                             f'catalogue={len(self.app.catalogue())}\n'
+                             f'manifest={len(self.app.importer.books)}\n'
+                             f'library={len(self.app.books)}\n\n')
+        except Exception:
+            pass
 
     def choose(self, book):
         self.ensure_popup().hide()
@@ -4728,8 +4841,9 @@ class AboutPage(QWidget):
         shadow(panel, 26, 8)
         inner = QVBoxLayout(panel)
         inner.setContentsMargins(24, 24, 24, 24)
-        inner.setSpacing(8)
-        inner.addStretch(3)
+        inner.setSpacing(10)
+        # فقط الشعار والإصدار: الصفحة طابع، مو وصف. السطر الوحيد الثاني هو حال التحديث.
+        inner.addStretch(1)
         logo = QLabel()
         logo.setPixmap(logo_pixmap(self.app.theme_name == 'light').scaled(
             300, 190, Qt.KeepAspectRatio, Qt.SmoothTransformation))
@@ -4737,21 +4851,10 @@ class AboutPage(QWidget):
         inner.addWidget(logo)
         # no typed name under the mark: the mark's calligraphy already spells it
         inner.addWidget(label(f'الإصدار {VERSION}', 'Muted', align=Qt.AlignCenter))
-        check = QPushButton('تحقق من التحديثات')
-        check.setObjectName('Ghost')
-        check.setFixedWidth(190)
-        check.setCursor(Qt.PointingHandCursor)
-        check.clicked.connect(lambda: self.app.start_update_check(speak=True))
-        inner.addWidget(check, 0, Qt.AlignHCenter)
         self.update_note = label(self.app.update_status or '', 'Muted', align=Qt.AlignCenter,
                                  wrap=True)
         inner.addWidget(self.update_note)
-        inner.addSpacing(10)
-        for line in ['برنامج مكتبة الملتقى للقرطاسية والتصوير: عرض كتب PDF وطباعتها وحساب سعر الورق.',
-                     'يشتغل بلا إنترنت، والكتب تنحفظ جوّا البرنامج.',
-                     'الأسعار: سعر الورقة من الإعدادات، والوجهين يحسب نصف عدد الصفحات مع تدوير للأعلى.']:
-            inner.addWidget(label(line, 'Muted', align=Qt.AlignCenter))
-        inner.addStretch(4)
+        inner.addStretch(1)
         box.addWidget(panel, 1)
 
     def refresh(self):
