@@ -35,7 +35,7 @@ import updater
 
 APP_NAME = 'مكتبة الملتقى'
 APP_TAG = 'معاً .. نحو مستقبل أفضل'
-VERSION = '1.7'
+VERSION = '1.8'
 DUPLEX, SIMPLEX = 'وجهين', 'وجه واحد'
 # The calendar the footer writes and every report range is read in.
 MONTHS = ['كانون الثاني', 'شباط', 'آذار', 'نيسان', 'أيار', 'حزيران', 'تموز', 'آب',
@@ -93,6 +93,16 @@ HERO_TAG_LIGHT = '#8A3550'
 # Dragging, snapping and resizing are handed to the system, so they keep behaving;
 # flip this to False to fall back to the native Windows title bar.
 CUSTOM_CHROME = True
+
+# the steps a hand-off can fail at, said the way he would say them
+STEP_NAMES = {
+    'start': 'بداية التحديث',
+    'wait': 'البرنامج كان بعده مفتوح',
+    'access': 'صلاحيات مجلد البرنامج',
+    'copy': 'كتابة الملف الجديد بجانب البرنامج',
+    'replace': 'تبديل الملف',
+    'verify': 'التأكد من الملف الجديد',
+}
 HERO_PHOTO = theme.ASSETS / 'hero.jpg'
 # The shop's mark. Drop the artwork in as assets/logo.png (or logo.svg) and every
 # screen picks it up: logo_light.png is its light-theme twin. The file is shown whole
@@ -1876,9 +1886,18 @@ class App(QMainWindow):
             if tell is not None:
                 tell(VERSION)
             return
-        message = str(result.get('message') or '').strip()
-        if not message:
-            message = 'ما قدرنا نثبّت التحديث — البرنامج بعده على نسخته القديمة.'
+        if state == 'retry':
+            # he simply still had the app open; the next close tries again, quietly
+            self.say_update(str(result.get('message') or ''))
+            return
+        detail = str(result.get('message') or '').strip()
+        step = STEP_NAMES.get(str(result.get('step') or ''), '')
+        if step and detail:
+            message = f'ما تثبّت التحديث — {step}. {detail}'
+        elif step:
+            message = f'ما تثبّت التحديث — {step}.'
+        else:
+            message = detail or 'ما تثبّت التحديث — البرنامج بعده على نسخته القديمة.'
         self.say_update(message)
         warn = getattr(page, 'show_update_failed', None)
         if warn is not None:
@@ -4369,6 +4388,12 @@ class SettingsPage(QWidget):
         self.update_note = label(app.update_status or '', 'Muted', align=Qt.AlignLeft, wrap=True)
         self.content.addWidget(self.update_note)
         self.content.addStretch(1)
+        self.fix_button = QPushButton('إصلاح صلاحيات مجلد البرنامج')
+        self.fix_button.setObjectName('Ghost')
+        self.fix_button.setCursor(Qt.PointingHandCursor)
+        self.fix_button.setFixedHeight(34)
+        self.fix_button.clicked.connect(self.fix_folder)
+        self.content.addWidget(self.fix_button, 0, Qt.AlignLeft)
         self.content.addWidget(label('إذا تكرر خطأ بالتحديث، مجلد البيانات فيه ملف update.log يبيّن '
                                      'شنو صار.', 'FieldLabel', align=Qt.AlignLeft, wrap=True))
 
@@ -4378,6 +4403,12 @@ class SettingsPage(QWidget):
     def toggle_auto(self):
         self.app.set_update_auto(self.auto_button.isChecked())
         self.sync_auto()
+
+    def fix_folder(self):
+        """One UAC prompt, once: let this user write beside the exe for good."""
+        ok, message = updater.grant_folder_rights()
+        self.update_note.setText(message)
+        self.app.say_update(message)
 
     def save_update_url(self):
         url = self.url_box.text().strip()

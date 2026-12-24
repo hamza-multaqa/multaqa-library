@@ -298,39 +298,54 @@ function Finish([string]$state, [string]$step, [string]$message) {
 Say ("helper started: pid=$appPid version=$version")
 Say ("target=$target")
 
-# 1. the window must be gone. Wait on the exact process id, never on a name:
-#    a onefile build has two processes under the same image name.
-$deadline = (Get-Date).AddSeconds(120)
-while ($true) {
-    $alive = Get-Process -Id $appPid -ErrorAction SilentlyContinue
-    if (-not $alive) { break }
-    if ((Get-Date) -gt $deadline) {
-        Finish 'failed' 'wait' 'البرنامج بعده مفتوح، فما نبدّل الملف. سكّره وافتحه من جديد.'
+# 1. The running EXE keeps its own file open, and Windows refuses every write to a
+#    running image with "access denied". The one condition that matters is whether the
+#    file can be opened exclusively. A process id is not that condition: it can be gone
+#    while the file is still held, and a onefile build has two processes anyway.
+$deadline = (Get-Date).AddSeconds(180)
+$free = $false
+$tries = 0
+while ((Get-Date) -lt $deadline) {
+    $tries++
+    try {
+        $probe = [IO.File]::Open($target, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+        $probe.Close()
+        $free = $true
+        break
+    } catch {
+        if (($tries % 20) -eq 0) { Say ("still held after {0} tries: {1}" -f $tries, $_.Exception.Message) }
+        Start-Sleep -Milliseconds 500
     }
-    Start-Sleep -Milliseconds 400
 }
-Say 'app exited'
+if (-not $free) {
+    # not a failed update: he still has the app open. Try again on the next close.
+    Finish 'retry' 'wait' 'البرنامج بعده مفتوح، فما نبدّل الملف. ينعاد المحاولة المرة الجاية.'
+}
+Say 'the running EXE let go of its file'
 
-# 2. put a copy of the new build beside the target, so the last step is a rename
-#    inside one folder and never a copy across volumes.
+# 2. A copy of the new build beside the target, so the last step is a rename inside one
+#    folder and never a copy across volumes.
 $copied = $false
+$lastError = ''
 for ($i = 1; $i -le 40; $i++) {
     try {
         Copy-Item -LiteralPath $new -Destination $stage -Force
         $copied = $true
         break
     } catch {
-        Say ("copy attempt {0} failed: {1}" -f $i, $_.Exception.Message)
+        $lastError = $_.Exception.Message
+        if (($i % 10) -eq 0) { Say ("copy attempt {0} failed: {1}" -f $i, $lastError) }
         Start-Sleep -Milliseconds 500
     }
 }
 if (-not $copied) {
-    Finish 'failed' 'copy' 'ما قدرنا نكتب النسخة الجديدة بجانب البرنامج. تاكد من صلاحيات المجلد ومن مضاد الفيروسات.'
+    Finish 'failed' 'copy' ("ما قدرنا نكتب النسخة الجديدة بجانب البرنامج: " + $lastError)
 }
 Say 'staged beside the target'
 
-# 3. keep the build being replaced, then swap the files
+# 3. Keep the build being replaced, clear a read-only flag if one is set, then swap.
 try { Copy-Item -LiteralPath $target -Destination $old -Force } catch { Say ("backup failed: {0}" -f $_.Exception.Message) }
+try { (Get-Item -LiteralPath $target).IsReadOnly = $false } catch { }
 
 $done = $false
 $lastError = ''
@@ -348,11 +363,23 @@ for ($i = 1; $i -le 40; $i++) {
         } catch {
             $lastError = $_.Exception.Message
         }
+        if (($i % 10) -eq 0) { Say ("replace attempt {0} failed: {1}" -f $i, $lastError) }
         Start-Sleep -Milliseconds 500
     }
 }
 if (-not $done) {
     Finish 'failed' 'replace' ("ما قدرنا نبدّل الملف: " + $lastError)
+}
+
+# 4. Say what is actually on disk now, so a half-swap cannot pass as done.
+try {
+    $now = Get-Item -LiteralPath $target
+    $want = Get-Item -LiteralPath $new
+    if ($now.Length -ne $want.Length) {
+        Finish 'failed' 'verify' ("الملف اللي انحط مو نفس الحجم المطلوب: " + $now.Length + " بدل " + $want.Length)
+    }
+} catch {
+    Say ("verify skipped: " + $_.Exception.Message)
 }
 
 try { Remove-Item -LiteralPath $new -Force -ErrorAction SilentlyContinue } catch { }
@@ -438,6 +465,39 @@ def start_batch_helper(exe, new_exe, relaunch):
     return True
 
 
+def grant_folder_rights():
+    """Ask Windows once, with a UAC prompt, to let this user write beside the exe.
+
+    Only needed on a machine whose app folder was created by an elevated copy or by
+    another account. After it succeeds every update is silent again.
+    """
+    exe = running_exe()
+    if exe is None:
+        return False, 'هذا تشغيل من الكود المصدري، فما اكو مجلد برنامج نصلحه.'
+    if os.name != 'nt':
+        return False, 'هذا مو Windows.'
+    folder = str(exe.parent)
+    user = os.environ.get('USERNAME', '')
+    if not user:
+        return False, 'ما عرفنا اسم المستخدم.'
+    argument = f'/grant "{user}":(OI)(CI)M /T /C "{folder}"'
+    try:
+        import ctypes
+        code = ctypes.windll.shell32.ShellExecuteW(None, 'runas', 'icacls.exe',
+                                                   argument, None, 1)
+    except Exception as error:
+        note(f'cannot ask for elevation: {error}')
+        return False, f'ما قدرنا نطلب صلاحية المدير: {error}'
+    if code <= 32:
+        note(f'elevation refused or failed: {code}')
+        return False, 'انلغى طلب صلاحية المدير، فما انصلح شي.'
+    left = write_blocker(exe)
+    if left:
+        return False, left
+    note('folder rights granted')
+    return True, 'انصلحت الصلاحيات — التحديث يصير يشتغل لحاله من هنا ورايح.'
+
+
 def status_path():
     return updates_dir() / 'apply.json'
 
@@ -468,6 +528,26 @@ def take_apply_result():
         return None
 
 
+def write_blocker(exe):
+    """An Arabic sentence when the folder will not take a new file, empty when it will.
+
+    Asked before any helper starts: a swap that cannot write beside the exe is a fact
+    about the folder, and saying it now beats failing three steps later.
+    """
+    probe = Path(exe).with_name('.multaqa-write-test')
+    try:
+        probe.write_bytes(b'ok')
+        probe.unlink(missing_ok=True)
+        return ''
+    except OSError as error:
+        try:
+            probe.unlink(missing_ok=True)
+        except OSError:
+            pass
+        detail = str(getattr(error, 'strerror', '') or error)
+        return f'مجلد البرنامج ما يسمح بالكتابة ({type(error).__name__}: {detail})'
+
+
 def apply(new_exe, target=None, relaunch=False, version=''):
     """Hand the swap to a helper and let the caller close the window.
 
@@ -480,6 +560,13 @@ def apply(new_exe, target=None, relaunch=False, version=''):
     if exe is None or not exe.is_file() or not new_exe.is_file():
         return False
     if os.name != 'nt':
+        return False
+    blocked = write_blocker(exe)
+    if blocked:
+        # nothing to hand over: the folder refuses writes, so a helper would only fail
+        write_status(dict(state='failed', step='access', message=blocked,
+                          version=str(version or '')))
+        note(f'cannot write beside the exe: {blocked}')
         return False
     write_status(dict(state='pending', step='start', message='', version=str(version or '')))
     note(f'handing over to the update helper (relaunch={bool(relaunch)}, version={version})')
