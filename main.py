@@ -35,7 +35,7 @@ import updater
 
 APP_NAME = 'مكتبة الملتقى'
 APP_TAG = 'معاً .. نحو مستقبل أفضل'
-VERSION = '1.6'
+VERSION = '1.7'
 DUPLEX, SIMPLEX = 'وجهين', 'وجه واحد'
 # The calendar the footer writes and every report range is read in.
 MONTHS = ['كانون الثاني', 'شباط', 'آذار', 'نيسان', 'أيار', 'حزيران', 'تموز', 'آب',
@@ -1535,11 +1535,12 @@ class TitleStrip(QFrame):
         row.setSpacing(2)
         # the row follows the app's right-to-left direction, so the first widget lands
         # at the right: the controls go in first and the lockup last, which puts the
-        # controls at the right and the lockup at the left, the way Windows draws them
+        # controls at the right and the lockup at the left. Close comes first, so it
+        # sits at the start of the bar on the right: reading left to right, − □ ✕.
         for kind, tip, slot, object_name in (
-                ('min', 'تصغير', self.showMinimized, 'WinBtn'),
+                ('close', 'إغلاق', self.app.close, 'WinClose'),
                 ('max', 'تكبير', self.toggle_max, 'WinBtn'),
-                ('close', 'إغلاق', self.app.close, 'WinClose')):
+                ('min', 'تصغير', self.showMinimized, 'WinBtn')):
             row.addWidget(WinButton(kind, tip, slot, object_name))
         row.addStretch(1)
         # the name sits beside the mark, quiet enough not to compete with it

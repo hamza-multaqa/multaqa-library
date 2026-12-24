@@ -50,7 +50,7 @@ jobs:
             url     = 'https://github.com/hamza-multaqa/multaqa-library/releases/latest/download/MultaqaLibrary.exe'
             sha256  = $sha
             size    = $size
-            notes   = 'إصلاح تثبيت التحديث على الحواسيب اللي مسار البرنامج فيه حروف عربية.'
+            notes   = 'ترتيب أزرار النافذة: زر الإغلاق صار بالبداية يمين.'
           }
           $json = ($manifest | ConvertTo-Json) + "`n"
           [System.IO.File]::WriteAllText((Join-Path $PWD 'update.json'), $json, (New-Object System.Text.UTF8Encoding($false)))
