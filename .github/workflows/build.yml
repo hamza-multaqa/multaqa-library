@@ -50,7 +50,7 @@ jobs:
             url     = 'https://github.com/hamza-multaqa/multaqa-library/releases/latest/download/MultaqaLibrary.exe'
             sha256  = $sha
             size    = $size
-            notes   = 'إصلاح تثبيت التحديث: ينتظر البرنامج يفتح ملفه، ويصلح صلاحيات المجلد بضغطة وحدة.'
+            notes   = 'نسخة تجريبية للتحديث التلقائي — بلا أي تغيير.'
           }
           $json = ($manifest | ConvertTo-Json) + "`n"
           [System.IO.File]::WriteAllText((Join-Path $PWD 'update.json'), $json, (New-Object System.Text.UTF8Encoding($false)))
