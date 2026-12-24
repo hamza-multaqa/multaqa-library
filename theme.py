@@ -55,7 +55,7 @@ DARK = dict(
     band_a=BRAND_DEEP, band_b=mix('#281B1E', BRAND_DEEP, 0.28),
     band_c=mix('#170C10', BRAND_DEEP, 0.35),
     band_text=CREAM, band_meta=mix(CREAM, '#2A1D20', 0.35),
-    card_b=mix(mix('#221619', BRAND_DEEP, 0.30), WARM, 0.10),
+    card_b=mix('#221619', BRAND_DEEP, 0.30),
 )
 LIGHT = dict(
     bg='#F8F1E8', rail='#FFFFFF', panel='#FFFFFF',
@@ -125,9 +125,7 @@ QFrame#FootPanel QLabel, QFrame#FootLink QLabel {{ font-size: 14px; }}
 QFrame#FootLink:hover {{ border: 1px solid {c['accent']}; }}
 QWidget#DialogRoot {{ background: {c['panel']}; }}
 QFrame#Rail {{
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                                stop:0 {c['panel']}, stop:0.45 {c['rail']}, stop:1 {c['card_b']});
-    border-left: 1px solid {c['edge']};
+    background: {c['rail']}; border-left: 1px solid {c['edge']};
     border-bottom-right-radius: 17px;
 }}
 QLabel#BrandName {{ font-size: 17px; font-weight: bold; }}
@@ -203,14 +201,11 @@ QPushButton:hover {{ background: {c['hover']}; }}
 QPushButton:focus {{ border: 1px solid {c['accent']}; }}
 QPushButton:disabled {{ color: {c['muted']}; background: {c['panel']}; border-color: {c['edge']}; }}
 QPushButton#Brand {{
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-                                stop:0 {c['brand_lift']}, stop:0.38 {c['brand']}, stop:1 {c['brand_deep']});
-    border: 1px solid {c['brand_lift']}; color: #FFFFFF; font-weight: bold;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 {c['brand']}, stop:1 {c['brand_deep']});
+    border: none; color: #FFFFFF; font-weight: bold;
 }}
 QPushButton#Brand:hover {{
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-                                stop:0 {c['brand']}, stop:0.55 {c['brand_lift']}, stop:1 {c['brand']});
-    border: 1px solid {c['accent']};
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 {c['brand_deep']}, stop:1 {c['brand']});
 }}
 QPushButton#Brand:focus {{ border: 1px solid {c['accent']}; }}
 QPushButton#Brand:disabled {{ background: {c['soft']}; color: {c['muted']}; border: 1px solid {c['edge']}; }}
@@ -227,18 +222,16 @@ QPushButton#Nav {{
 QPushButton#Nav:hover {{ background: {c['hover']}; border: 1px solid {c['hot']}; }}
 QPushButton#Nav:checked {{
     background: qlineargradient(x1:1, y1:0, x2:0, y2:1,
-                                stop:0 {c['brand_lift']}, stop:0.42 {c['brand']},
-                                stop:1 {c['brand_deep']});
-    border: 1px solid {c['accent']}; color: #FFFFFF; font-weight: bold;
+                                stop:0 {c['brand']}, stop:0.55 {c['brand_lift']}, stop:1 {c['hot']});
+    border: 1px solid #A15A70; color: #FFFFFF; font-weight: bold;
 }}
 QPushButton#Tile {{
     background: {c['panel']}; border: 1px solid {c['edge']}; border-radius: 16px; padding: 0;
 }}
 QPushButton#Tile:hover {{ background: {c['hover']}; border: 1px solid {c['brand']}; }}
 QPushButton#Tile:checked {{
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-                                stop:0 {c['brand_lift']}, stop:0.5 {c['brand']}, stop:1 {c['brand_deep']});
-    border: 2px solid {c['accent']};
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 {c['brand']}, stop:1 {c['brand_deep']});
+    border: 2px solid {GOLD};
 }}
 QFrame#Sep {{ background: {c['edge']}; border: none; }}
 QPushButton#Page {{
@@ -248,8 +241,8 @@ QPushButton#Page {{
 QPushButton#Page:hover {{ background: {c['hover']}; border: 1px solid {c['hot']}; }}
 QPushButton#Page:checked {{
     background: qlineargradient(x1:1, y1:0, x2:0, y2:1,
-                                stop:0 {c['brand_lift']}, stop:0.5 {c['brand']}, stop:1 {c['brand_deep']});
-    color: #FFFFFF; border: 1px solid {c['accent']};
+                                stop:0 {c['brand']}, stop:1 {c['hot']});
+    color: #FFFFFF; border: 1px solid #A15A70;
 }}
 QPushButton#Pager {{
     background: {c['soft']}; border: 1px solid {c['edge']}; border-radius: 9px;
