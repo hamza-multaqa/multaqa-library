@@ -50,7 +50,7 @@ jobs:
             url     = 'https://github.com/hamza-multaqa/multaqa-library/releases/latest/download/MultaqaLibrary.exe'
             sha256  = $sha
             size    = $size
-            notes   = 'البحث صار يشتغل من أول شاشة: يكفي تكتب اسم الكتاب وتطلع النتائج، وصفحة حول البرنامج صارت الشعار والإصدار فقط.'
+            notes   = 'كل فحص للتحديث ينكتب بدفتر update.log، وإذا النسخة الجديدة ما فتحت يبقى البرنامج على نسخته ويكتب السبب. والبحث بالواجهة يشتغل، وصفحة حول البرنامج صارت الشعار والإصدار فقط.'
           }
           $json = ($manifest | ConvertTo-Json) + "`n"
           [System.IO.File]::WriteAllText((Join-Path $PWD 'update.json'), $json, (New-Object System.Text.UTF8Encoding($false)))

@@ -95,12 +95,41 @@ class VersionFolderTest(unittest.TestCase):
         exe = self.home / 'versions' / '1.10' / 'MultaqaLibrary.exe'
         exe.parent.mkdir(parents=True, exist_ok=True)
         marker = self.home / 'ran.txt'
-        exe.write_text('#!/bin/sh\nprintf "%s" "$@" > "%s"\n' % ('%s', marker))
+        # it stays up past the guard, the way a real window does
+        exe.write_text('#!/bin/sh\nsleep 2\nprintf "%s" "$@" > "%s"\n' % ('%s', marker))
         exe.chmod(0o755)
         with patch.object(updater, 'running_exe', return_value=Path('/tmp/app.exe')):
             self.assertTrue(updater.handoff_if_newer('1.9', ['app']))
-        for _ in range(50):
+        for _ in range(80):
             if marker.exists() and marker.read_text():
                 break
             time.sleep(0.05)
         self.assertEqual(marker.read_text(), '--handoff=1.9')
+
+    def test_a_build_that_dies_at_once_keeps_the_current_one_running(self):
+        """A blocked or broken EXE must not leave him with nothing on screen."""
+        exe = self.home / 'versions' / '1.10' / 'MultaqaLibrary.exe'
+        exe.parent.mkdir(parents=True, exist_ok=True)
+        exe.write_text('#!/bin/sh\nexit 1\n')
+        exe.chmod(0o755)
+        with patch.object(updater, 'running_exe', return_value=Path('/tmp/app.exe')):
+            self.assertFalse(updater.handoff_if_newer('1.9', ['app']))
+        self.assertIn('1.10', updater.LAST_ERROR)
+        self.assertIn('update.log', str(updater.log_path()))
+
+    def test_a_build_that_will_not_start_at_all_is_reported_too(self):
+        exe = self.home / 'versions' / '1.10' / 'MultaqaLibrary.exe'
+        exe.parent.mkdir(parents=True, exist_ok=True)
+        exe.write_bytes(b'not an executable')
+
+        def refuse(args, **kwargs):
+            raise OSError(13, 'blocked by the system')
+
+        with patch.object(updater, 'running_exe', return_value=Path('/tmp/app.exe')), \
+                patch.object(updater.subprocess, 'Popen', refuse):
+            self.assertFalse(updater.handoff_if_newer('1.9', ['app']))
+        self.assertIn('1.10', updater.LAST_ERROR)
+
+    def test_every_check_leaves_its_answer_in_the_log(self):
+        updater.note('check: manifest 1.12 / running 1.10')
+        self.assertIn('manifest 1.12', updater.log_path().read_text(encoding='utf-8'))

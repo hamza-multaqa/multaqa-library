@@ -19,6 +19,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from urllib.error import URLError
 from urllib.request import Request, urlopen
@@ -36,6 +37,10 @@ MAX_BYTES = 400 * 1024 * 1024       # a onefile build is ~60 MB; anything near t
 USER_AGENT = 'MultaqaLibrary-updater'
 SHA_RE = re.compile(r'[0-9a-f]{64}\Z')
 VERSION_RE = re.compile(r'[^0-9A-Za-z._-]+')
+
+# What the last hand-off attempt could not do, in one sentence for the screen. Empty
+# means it either never tried or it worked.
+LAST_ERROR = ''
 
 # The swap runs in its own console-free process, so it stays pure ASCII: paths travel
 # as command-line arguments (Windows passes those as Unicode) instead of as file text.
@@ -216,8 +221,11 @@ def stage(release, progress=None):
     target = staged_exe(release['version'])
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.is_file() and target.stat().st_size > 0 and sha256_file(target) == release['sha256']:
+        note(f'build {release["version"]} was already staged')
         return target
-    return download(release, target, progress)
+    done = download(release, target, progress)
+    note(f'staged {release["version"]} at {done}')
+    return done
 
 
 def installed_versions():
@@ -250,6 +258,8 @@ def handoff_if_newer(current, argv=None):
     something strictly newer, and a build that was started by a hand-off never hops
     again, so the chain cannot bounce between two files.
     """
+    global LAST_ERROR
+    LAST_ERROR = ''
     if running_exe() is None:
         return False
     args = list(argv if argv is not None else sys.argv)
@@ -260,11 +270,25 @@ def handoff_if_newer(current, argv=None):
         return False
     version, exe = found
     try:
-        subprocess.Popen([str(exe), '--handoff=' + str(current)], close_fds=True,
-                         cwd=str(Path(exe).parent))
+        child = subprocess.Popen([str(exe), '--handoff=' + str(current)], close_fds=True,
+                                 cwd=str(Path(exe).parent))
     except OSError as error:
         note(f'hand-off to {version} failed: {error}')
+        LAST_ERROR = f'النسخة {version} ما فتحت — بقينا على النسخة الحالية.'
         return False
+    # A build that dies the moment it starts must not take the running one down with it:
+    # a blocked EXE, a quarantined file or a missing piece would otherwise leave him with
+    # nothing on screen at all. Give the new process a moment to prove it is alive.
+    poll = getattr(child, 'poll', None)
+    if poll is not None:
+        deadline = time.time() + 1.5
+        while time.time() < deadline:
+            code = poll()
+            if code is not None:
+                note(f'hand-off to {version} exited at once with {code}')
+                LAST_ERROR = f'النسخة {version} ما فتحت — بقينا على النسخة الحالية.'
+                return False
+            time.sleep(0.1)
     note(f'handed off to {version} from {current}')
     return True
 

@@ -35,7 +35,7 @@ import updater
 
 APP_NAME = 'مكتبة الملتقى'
 APP_TAG = 'معاً .. نحو مستقبل أفضل'
-VERSION = '1.11'
+VERSION = '1.12'
 DUPLEX, SIMPLEX = 'وجهين', 'وجه واحد'
 # The calendar the footer writes and every report range is read in.
 MONTHS = ['كانون الثاني', 'شباط', 'آذار', 'نيسان', 'أيار', 'حزيران', 'تموز', 'آب',
@@ -1510,6 +1510,9 @@ class UpdateWorker(QThread):
         try:
             self.state.emit('جاري التحقق من التحديثات…')
             release = updater.fetch(self.url)
+            # what the manifest said and what is running: without this line a machine
+            # that stayed behind leaves no evidence of why
+            updater.note(f'check: manifest {release["version"]} / running {self.current}')
             if not updater.is_newer(release['version'], self.current):
                 self.failed.emit(f'النسخة عندك هي الأحدث ({self.current}).')
                 return
@@ -1535,7 +1538,7 @@ class UpdateWorker(QThread):
 
 
 class App(QMainWindow):
-    def __init__(self, catalog, handed_off=False):
+    def __init__(self, catalog, handed_off=False, handoff_error=''):
         super().__init__()
         self.catalog = catalog
         self.rate, self.theme_name, self.books = catalog.load()
@@ -1588,6 +1591,7 @@ class App(QMainWindow):
         if hasattr(self.centralWidget(), 'set_bg'):
             self.centralWidget().set_bg(self.colors['bg'])
         self.handed_off = handed_off
+        self.handoff_error = handoff_error
         self.route('home')
         if not self.books and self.importer.books:
             # an empty library opens where the books are downloaded from
@@ -1718,13 +1722,17 @@ class App(QMainWindow):
 
     # -------------------------------------------------------------- updates
     def report_apply_result(self):
-        """A build that was started by a hand-off says so once, on home."""
-        if not self.handed_off:
-            return
+        """What the start did about a newer build, said once on home."""
         page = self.pages.get('home')
-        tell = getattr(page, 'show_updated', None)
-        if tell is not None:
-            tell(VERSION)
+        if self.handed_off:
+            tell = getattr(page, 'show_updated', None)
+            if tell is not None:
+                tell(VERSION)
+            return
+        if self.handoff_error:
+            warn = getattr(page, 'show_update_failed', None)
+            if warn is not None:
+                warn(self.handoff_error)
 
     def check_updates_quietly(self):
         """The startup look: no window, no message, and nothing at all without a link."""
@@ -4894,6 +4902,7 @@ def main():
     # cannot be blocked by a lock, a permission or an antivirus rule.
     if updater.handoff_if_newer(VERSION):
         return
+    handoff_error = updater.LAST_ERROR
     # Qt 6 scales high-DPI screens by itself; setting the Qt 5 attribute there only warns.
     if int(qVersion().split('.')[0]) < 6 and hasattr(Qt, 'AA_EnableHighDpiScaling'):
         QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
@@ -4909,7 +4918,8 @@ def main():
     folder = store.current_folder()
     catalog = store.Catalog(folder)
     window = App(catalog, handed_off=any(str(arg).startswith('--handoff')
-                                          for arg in sys.argv))
+                                          for arg in sys.argv),
+                 handoff_error=handoff_error)
     # open inside whatever screen he is on: a 1180 window on a 1100 screen hides its
     # left edge, which is what cut the الأقسام names on his laptop
     screen = QApplication.primaryScreen()
