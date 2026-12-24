@@ -50,7 +50,7 @@ jobs:
             url     = 'https://github.com/hamza-multaqa/multaqa-library/releases/latest/download/MultaqaLibrary.exe'
             sha256  = $sha
             size    = $size
-            notes   = 'هوية لونية جديدة من شعار المكتبة، وحذف صفحة الطباعة: الطباعة من داخل الكتاب واختيار الوجه من نافذة المراجعة.'
+            notes   = 'تدرجات ولمعة وحركة خفيفة على الهوية الجديدة، مع حذف صفحة الطباعة والطباعة من داخل الكتاب.'
           }
           $json = ($manifest | ConvertTo-Json) + "`n"
           [System.IO.File]::WriteAllText((Join-Path $PWD 'update.json'), $json, (New-Object System.Text.UTF8Encoding($false)))

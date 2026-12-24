@@ -14,13 +14,15 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pypdfium2 as pdfium
-from PySide6.QtCore import (QBuffer, QDate, QLocale, QObject, QPoint, QPointF, QRectF, QSize,
-                            QSizeF, Qt, QThread, QTimer, Signal, qVersion)
+from PySide6.QtCore import (QBuffer, QDate, QEasingCurve, QLocale, QObject, QPoint, QPointF,
+                            QPropertyAnimation, QRectF, QSize, QSizeF, Qt, QThread, QTimer,
+                            Signal, qVersion)
 from PySide6.QtGui import (QBrush, QColor, QFont, QFontDatabase, QFontMetrics, QIcon, QImage,
                            QLinearGradient, QPageLayout, QPageSize, QPainter, QPainterPath,
                            QPalette, QPen, QPixmap, QRadialGradient, QTransform)
 from PySide6.QtPrintSupport import QPrintDialog, QPrinter
 from PySide6.QtWidgets import (QApplication, QBoxLayout, QComboBox, QDateEdit, QDialog,
+                                QGraphicsOpacityEffect,
                                QFileDialog, QFrame,
                                QGraphicsDropShadowEffect, QInputDialog, QSpinBox,
                                QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox,
@@ -35,7 +37,7 @@ import updater
 
 APP_NAME = 'مكتبة الملتقى'
 APP_TAG = 'معاً .. نحو مستقبل أفضل'
-VERSION = '1.9'
+VERSION = '1.10'
 DUPLEX, SIMPLEX = 'وجهين', 'وجه واحد'
 # The calendar the footer writes and every report range is read in.
 MONTHS = ['كانون الثاني', 'شباط', 'آذار', 'نيسان', 'أيار', 'حزيران', 'تموز', 'آب',
@@ -486,6 +488,11 @@ class Hero(QWidget):
     def __init__(self, on_search, light=False, variant=None, on_type=None):
         super().__init__()
         self.light = light
+        self._phase = 0.0
+        self._ground = None
+        self._drift = QTimer(self)
+        self._drift.timeout.connect(self._drift_tick)
+        self._drift.start(90)
         self.variant = variant or HERO_STYLE
         self.mark = logo_pixmap(light)
         self.photo = QPixmap(str(HERO_PHOTO))
@@ -777,6 +784,57 @@ class Hero(QWidget):
         does not use. The stops follow the palette, so a new identity repaints it.
         """
         width, height = rect.width(), rect.height()
+        self._draw_ground(painter, rect, width, height)
+        self._draw_drift(painter, rect, width, height)
+
+    def _drift_tick(self):
+        """Twelve frames a second, and only while the banner is actually on screen."""
+        if not self.isVisible():
+            return
+        self._phase += 0.055
+        self.update()
+
+    def _draw_ground(self, painter, rect, width, height):
+        """The still half of the banner, painted once into a pixmap per size."""
+        key = (width, height, self.light)
+        cached = getattr(self, '_ground', None)
+        if cached is not None and getattr(self, '_ground_key', None) == key:
+            painter.drawPixmap(rect.topLeft(), cached)
+            return
+        shot = QPixmap(int(width), int(height))
+        shot.fill(Qt.transparent)
+        ground = QPainter(shot)
+        ground.setRenderHint(QPainter.Antialiasing, True)
+        self._paint_base(ground, QRectF(0, 0, width, height), width, height)
+        ground.end()
+        self._ground, self._ground_key = shot, key
+        painter.drawPixmap(rect.topLeft(), shot)
+
+    def _draw_drift(self, painter, rect, width, height):
+        """One soft bloom that drifts a few percent either way: the only moving part,
+        and only while the page is on screen."""
+        phase = getattr(self, '_phase', 0.0)
+        drift = math.sin(phase) * width * 0.045
+        lift = math.cos(phase * 0.7) * height * 0.03
+        radius = width * (0.50 + 0.02 * math.sin(phase * 0.5))
+        bloom = QRadialGradient(QPointF(width * 0.5 + drift, height * 0.40 + lift), radius)
+        if self.light:
+            bloom.setColorAt(0.0, QColor(255, 255, 255, 150))
+            bloom.setColorAt(0.6, QColor(255, 255, 255, 70))
+            bloom.setColorAt(1.0, QColor(255, 255, 255, 0))
+        else:
+            core = QColor(theme.mix(theme.BRAND, '#000000', 0.10))
+            core.setAlpha(120)
+            mid = QColor(theme.mix(theme.BRAND, theme.BRAND_DEEP, 0.55))
+            mid.setAlpha(70)
+            edge = QColor(theme.BRAND_DEEP)
+            edge.setAlpha(0)
+            bloom.setColorAt(0.0, core)
+            bloom.setColorAt(0.55, mid)
+            bloom.setColorAt(1.0, edge)
+        painter.fillRect(rect, QBrush(bloom))
+
+    def _paint_base(self, painter, rect, width, height):
         if self.light:
             # the same clean field in daylight: cream to white, so the maroon lockup
             # keeps the contrast it was drawn for
@@ -785,24 +843,12 @@ class Hero(QWidget):
             base.setColorAt(0.50, QColor(theme.mix(theme.CREAM, '#FFFFFF', 0.20)))
             base.setColorAt(1.0, QColor(theme.mix(theme.CREAM, theme.WARM, 0.28)))
             painter.fillRect(rect, QBrush(base))
-            bloom = QRadialGradient(QPointF(width * 0.5, height * 0.40), width * 0.48)
-            bloom.setColorAt(0.0, QColor(255, 255, 255, 200))
-            bloom.setColorAt(0.60, QColor(255, 255, 255, 96))
-            bloom.setColorAt(1.0, QColor(255, 255, 255, 0))
-            painter.fillRect(rect, QBrush(bloom))
             return
         base = QLinearGradient(0, 0, width * 0.30, height)
         base.setColorAt(0.0, QColor(theme.mix(theme.BRAND_DEEP, theme.WARM, 0.09)))
         base.setColorAt(0.50, QColor(theme.BRAND_DEEP))
         base.setColorAt(1.0, QColor(theme.mix(theme.BRAND_DEEP, '#000000', 0.35)))
         painter.fillRect(rect, QBrush(base))
-
-        # one soft maroon bloom behind the lockup, so the white artwork sits in light
-        bloom = QRadialGradient(QPointF(width * 0.5, height * 0.40), width * 0.48)
-        bloom.setColorAt(0.0, QColor(theme.mix(theme.BRAND, '#000000', 0.18)))
-        bloom.setColorAt(0.60, QColor(theme.mix(theme.BRAND, theme.BRAND_DEEP, 0.55)))
-        bloom.setColorAt(1.0, QColor(theme.BRAND_DEEP))
-        painter.fillRect(rect, QBrush(bloom))
 
     def _art_arabesque(self, painter, rect):
         """A faint interlaced arabesque across the whole field, held near invisible."""
@@ -1226,6 +1272,37 @@ class NavButton(QPushButton):
         row.addStretch(1)
         self.toggled.connect(self.restyle)
         self.restyle(False)
+        # a slow sheen across the checked row: one small widget repainting, nothing else
+        self._sheen = 0.0
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._advance)
+        self._timer.start(70)
+
+    def _advance(self):
+        if not self.isVisible():
+            return
+        self._sheen = (self._sheen + 0.012) % 1.0
+        if self.isChecked():
+            self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not self.isChecked():
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        width, height = self.width(), self.height()
+        band = width * 0.34
+        x = -band + (width + band * 2) * self._sheen
+        sweep = QLinearGradient(x, 0, x + band, 0)
+        sweep.setColorAt(0.0, QColor(255, 255, 255, 0))
+        sweep.setColorAt(0.5, QColor(255, 255, 255, 26))
+        sweep.setColorAt(1.0, QColor(255, 255, 255, 0))
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 13, 13)
+        painter.setClipPath(path)
+        painter.fillRect(self.rect(), QBrush(sweep))
+        painter.end()
 
     def restyle(self, on):
         ink = '#FFFFFF' if on else self.colors['muted']
@@ -1649,6 +1726,29 @@ class App(QMainWindow):
             page.refresh()
         self.stack.setCurrentWidget(page)
         self.current = name
+        self._fade_in(page)
+
+    def _fade_in(self, page):
+        """160ms from clear to full when a page comes up, then the effect is dropped
+        so nothing keeps compositing behind the window afterwards."""
+        if page is None or getattr(page, '_fading', False):
+            return
+        effect = QGraphicsOpacityEffect(page)
+        page.setGraphicsEffect(effect)
+        page._fading = True
+        anim = QPropertyAnimation(effect, b'opacity', page)
+        anim.setDuration(160)
+        anim.setStartValue(0.0)
+        anim.setEndValue(1.0)
+        anim.setEasingCurve(QEasingCurve.OutCubic)
+
+        def landed():
+            page.setGraphicsEffect(None)
+            page._fading = False
+
+        anim.finished.connect(landed)
+        page._fade_anim = anim
+        anim.start(QPropertyAnimation.DeleteWhenStopped)
 
     def forget(self, *names):
         """Drop cached pages so they rebuild from the library as it is now."""
