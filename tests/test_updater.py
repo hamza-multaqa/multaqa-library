@@ -108,16 +108,7 @@ class DownloadTest(unittest.TestCase):
         self.assertTrue(all(0 <= pct <= 99 for pct in seen))
 
 
-class SwapTest(unittest.TestCase):
-    def test_script_is_plain_ascii(self):
-        # cmd reads the batch file in the console codepage, so Arabic there would corrupt it
-        updater.SWAP_BAT.encode('ascii')
-
-    def test_apply_refuses_without_a_real_install(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            missing = Path(tmp) / 'nothing.exe'
-            self.assertFalse(updater.apply(missing, target=missing, relaunch=False))
-
+class InstallTest(unittest.TestCase):
     def test_running_exe_is_none_from_source(self):
         self.assertIsNone(updater.running_exe())
 

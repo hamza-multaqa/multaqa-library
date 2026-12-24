@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -38,68 +39,6 @@ VERSION_RE = re.compile(r'[^0-9A-Za-z._-]+')
 
 # The swap runs in its own console-free process, so it stays pure ASCII: paths travel
 # as command-line arguments (Windows passes those as Unicode) instead of as file text.
-SWAP_BAT = r'''@echo off
-rem Multaqa Library: replace the running EXE with the downloaded one.
-rem arguments: "<target exe>" "<new exe>" <pid> <relaunch 0|1> "<log>"
-setlocal EnableExtensions
-set "TARGET=%~1"
-set "NEW=%~2"
-set "PID=%~3"
-set "RELAUNCH=%~4"
-set "LOG=%~5"
-set "NAME=%~nx1"
-set "STAGE=%TARGET%.new"
-set "OLD=%TARGET%.previous.exe"
-call :say "start pid=%PID% name=%NAME%"
-if not exist "%NEW%" ( call :say "missing download" & goto :fail )
-
-rem The running EXE keeps itself locked, so its disappearance is the signal to go.
-set /a tries=0
-:wait
-tasklist /FI "IMAGENAME eq %NAME%" /NH 2>nul | findstr /I /C:"%NAME%" >nul
-if errorlevel 1 goto :free
-set /a tries+=1
-if %tries% GEQ 90 ( call :say "app still running after 90s" & goto :fail )
->nul ping -n 2 127.0.0.1
-goto :wait
-
-:free
->nul ping -n 2 127.0.0.1
-
-rem Keep the build we are replacing, then stage the new one beside the target.
-copy /y "%TARGET%" "%OLD%" >nul 2>nul
-if exist "%STAGE%" del /f /q "%STAGE%" >nul 2>nul
-copy /y "%NEW%" "%STAGE%" >nul
-if errorlevel 1 ( call :say "cannot write beside the exe" & goto :fail )
-
-rem One rename puts the new file in place. If it fails, the old build is untouched.
-set /a swaps=0
-:swap
-move /y "%STAGE%" "%TARGET%" >nul 2>nul
-if not errorlevel 1 goto :done
-set /a swaps+=1
-if %swaps% GEQ 5 ( call :say "swap failed" & goto :fail )
->nul ping -n 2 127.0.0.1
-goto :swap
-
-:done
-call :say "replaced ok"
-del /f /q "%NEW%" >nul 2>nul
-if "%RELAUNCH%"=="1" start "" "%TARGET%"
-exit /b 0
-
-:fail
-call :say "FAILED"
-if exist "%STAGE%" del /f /q "%STAGE%" >nul 2>nul
-if "%RELAUNCH%"=="1" if exist "%TARGET%" start "" "%TARGET%"
-exit /b 1
-
-:say
->>"%LOG%" echo [%DATE% %TIME%] %~1
-exit /b 0
-'''
-
-
 class UpdateError(Exception):
     """A sentence in Arabic that is safe to show in the app."""
 
@@ -258,321 +197,127 @@ def download(release, target, progress=None):
     return target
 
 
+def versions_dir():
+    folder = store.APP_HOME / 'versions'
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def staged_exe(version):
+    return versions_dir() / safe_name(version) / 'MultaqaLibrary.exe'
+
+
 def stage(release, progress=None):
-    """A verified copy of the new EXE in the data folder, ready to be swapped in."""
-    target = updates_dir() / f"MultaqaLibrary-{safe_name(release['version'])}.exe"
+    """Download the new build into its own folder and verify it there.
+
+    This is the whole install now. Nothing is ever written beside the running EXE, so
+    no file lock, no folder permission and no antivirus rule can block an update.
+    """
+    target = staged_exe(release['version'])
+    target.parent.mkdir(parents=True, exist_ok=True)
     if target.is_file() and target.stat().st_size > 0 and sha256_file(target) == release['sha256']:
         return target
     return download(release, target, progress)
 
 
-# --------------------------------------------------------------------- swap
-PS_BODY = r"""
-$stage = "$target.new"
-$old = "$target.previous.exe"
+def installed_versions():
+    """Every build sitting in the versions folder, newest first."""
+    found = []
+    try:
+        for folder in versions_dir().glob('*'):
+            exe = folder / 'MultaqaLibrary.exe'
+            if exe.is_file() and exe.stat().st_size > 0:
+                found.append((folder.name, exe))
+    except OSError:
+        return []
+    found.sort(key=lambda item: version_tuple(item[0]), reverse=True)
+    return found
 
-function Say([string]$text) {
-    try {
-        Add-Content -LiteralPath $log -Value ("[{0}] {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $text) -Encoding UTF8
-    } catch { }
-}
 
-function Finish([string]$state, [string]$step, [string]$message) {
-    try {
-        $data = [ordered]@{
-            state = $state
-            step = $step
-            message = $message
-            version = $version
-            at = (Get-Date).ToString('o')
-        }
-        [IO.File]::WriteAllText($status, ($data | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
-    } catch { }
-    Say ("finish {0}/{1}: {2}" -f $state, $step, $message)
-    if ($state -eq 'ok' -and $relaunch) {
-        try { Start-Process -FilePath $target } catch { }
-    }
-    exit 0
-}
+def newest_staged(current):
+    """The newest build on disk that is genuinely newer than the one running."""
+    for version, exe in installed_versions():
+        if is_newer(version, current):
+            return version, exe
+    return None
 
-Say ("helper started: pid=$appPid version=$version")
-Say ("target=$target")
 
-# 1. The running EXE keeps its own file open, and Windows refuses every write to a
-#    running image with "access denied". The one condition that matters is whether the
-#    file can be opened exclusively. A process id is not that condition: it can be gone
-#    while the file is still held, and a onefile build has two processes anyway.
-$deadline = (Get-Date).AddSeconds(180)
-$free = $false
-$tries = 0
-while ((Get-Date) -lt $deadline) {
-    $tries++
-    try {
-        $probe = [IO.File]::Open($target, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
-        $probe.Close()
-        $free = $true
-        break
-    } catch {
-        if (($tries % 20) -eq 0) { Say ("still held after {0} tries: {1}" -f $tries, $_.Exception.Message) }
-        Start-Sleep -Milliseconds 500
-    }
-}
-if (-not $free) {
-    # not a failed update: he still has the app open. Try again on the next close.
-    Finish 'retry' 'wait' 'البرنامج بعده مفتوح، فما نبدّل الملف. ينعاد المحاولة المرة الجاية.'
-}
-Say 'the running EXE let go of its file'
+def handoff_if_newer(current, argv=None):
+    """Start the newest build on disk and let the caller exit.
 
-# 2. A copy of the new build beside the target, so the last step is a rename inside one
-#    folder and never a copy across volumes.
-$copied = $false
-$lastError = ''
-for ($i = 1; $i -le 40; $i++) {
-    try {
-        Copy-Item -LiteralPath $new -Destination $stage -Force
-        $copied = $true
-        break
-    } catch {
-        $lastError = $_.Exception.Message
-        if (($i % 10) -eq 0) { Say ("copy attempt {0} failed: {1}" -f $i, $lastError) }
-        Start-Sleep -Milliseconds 500
-    }
-}
-if (-not $copied) {
-    Finish 'failed' 'copy' ("ما قدرنا نكتب النسخة الجديدة بجانب البرنامج: " + $lastError)
-}
-Say 'staged beside the target'
+    The running EXE never touches its own folder, so nothing about the install can
+    block the update. The guard is the version itself: a build hands off only to
+    something strictly newer, and a build that was started by a hand-off never hops
+    again, so the chain cannot bounce between two files.
+    """
+    if running_exe() is None:
+        return False
+    args = list(argv if argv is not None else sys.argv)
+    if any(str(arg).startswith('--handoff') for arg in args):
+        return False
+    found = newest_staged(current)
+    if not found:
+        return False
+    version, exe = found
+    try:
+        subprocess.Popen([str(exe), '--handoff=' + str(current)], close_fds=True,
+                         cwd=str(Path(exe).parent))
+    except OSError as error:
+        note(f'hand-off to {version} failed: {error}')
+        return False
+    note(f'handed off to {version} from {current}')
+    return True
 
-# 3. Keep the build being replaced, clear a read-only flag if one is set, then swap.
-try { Copy-Item -LiteralPath $target -Destination $old -Force } catch { Say ("backup failed: {0}" -f $_.Exception.Message) }
-try { (Get-Item -LiteralPath $target).IsReadOnly = $false } catch { }
 
-$done = $false
-$lastError = ''
-for ($i = 1; $i -le 40; $i++) {
-    try {
-        [IO.File]::Replace($stage, $target, $null, $true)
-        $done = $true
-        break
-    } catch {
-        $lastError = $_.Exception.Message
-        try {
-            Move-Item -LiteralPath $stage -Destination $target -Force
-            $done = $true
-            break
-        } catch {
-            $lastError = $_.Exception.Message
-        }
-        if (($i % 10) -eq 0) { Say ("replace attempt {0} failed: {1}" -f $i, $lastError) }
-        Start-Sleep -Milliseconds 500
-    }
-}
-if (-not $done) {
-    Finish 'failed' 'replace' ("ما قدرنا نبدّل الملف: " + $lastError)
-}
+def prune_versions(keep=2, running=None):
+    """Keep the newest builds and the one running now; anything older goes."""
+    folders = installed_versions()
+    protected = {name for name, _ in folders[:keep]}
+    if running:
+        protected.add(Path(running).parent.name)
+    for name, exe in folders:
+        if name in protected:
+            continue
+        try:
+            shutil.rmtree(exe.parent)
+            note(f'removed old build {name}')
+        except OSError:
+            pass
 
-# 4. Say what is actually on disk now, so a half-swap cannot pass as done.
-try {
-    $now = Get-Item -LiteralPath $target
-    $want = Get-Item -LiteralPath $new
-    if ($now.Length -ne $want.Length) {
-        Finish 'failed' 'verify' ("الملف اللي انحط مو نفس الحجم المطلوب: " + $now.Length + " بدل " + $want.Length)
-    }
-} catch {
-    Say ("verify skipped: " + $_.Exception.Message)
-}
 
-try { Remove-Item -LiteralPath $new -Force -ErrorAction SilentlyContinue } catch { }
-Say 'replaced ok'
-Finish 'ok' 'done' 'تم تثبيت التحديث.'
+SHORTCUT_PS = """
+$ErrorActionPreference = 'SilentlyContinue'
+$target = '@TARGET@'
+$desktop = [Environment]::GetFolderPath('Desktop')
+$link = Join-Path $desktop 'مكتبة الملتقى.lnk'
+$shell = New-Object -ComObject WScript.Shell
+$shortcut = $shell.CreateShortcut($link)
+$shortcut.TargetPath = $target
+$shortcut.WorkingDirectory = (Split-Path $target)
+$shortcut.IconLocation = "$target,0"
+$shortcut.Description = 'مكتبة الملتقى'
+$shortcut.Save()
 """
 
 
-def _ps_quote(text):
-    return "'" + str(text).replace("'", "''") + "'"
+def ensure_shortcut(target):
+    """Put a «مكتبة الملتقى» icon on the desktop pointing at the newest build.
 
-
-def helper_script(exe, new_exe, pid, relaunch, version):
-    """The whole hand-off as one PowerShell script: paths travel as literals.
-
-    Encoded as UTF-16 and passed with -EncodedCommand, so an Arabic folder never
-    meets a console codepage and there is no quoting to get wrong.
+    Best effort: a missing shortcut is a nuisance, never a broken update.
     """
-    head = ''.join([
-        '$target = ' + _ps_quote(exe) + '\n',
-        '$new = ' + _ps_quote(new_exe) + '\n',
-        '$appPid = ' + str(int(pid)) + '\n',
-        '$relaunch = ' + ('$true' if relaunch else '$false') + '\n',
-        '$log = ' + _ps_quote(log_path()) + '\n',
-        '$status = ' + _ps_quote(status_path()) + '\n',
-        '$version = ' + _ps_quote(version) + '\n',
-    ])
-    return head + PS_BODY
-
-
-def _short_path(path):
-    """The 8.3 name, so the batch fallback never carries Arabic through cmd."""
+    if os.name != 'nt':
+        return False
     try:
-        import ctypes
-        buffer = ctypes.create_unicode_buffer(1024)
-        if ctypes.windll.kernel32.GetShortPathNameW(str(path), buffer, 1024):
-            return buffer.value
-    except Exception:
-        pass
-    return str(path)
-
-
-def write_swap_script():
-    script = updates_dir() / 'apply_update.bat'
-    # ASCII only, no BOM: cmd reads this file in the console codepage.
-    script.write_bytes(SWAP_BAT.replace('\n', '\r\n').encode('ascii'))
-    return script
-
-
-def start_powershell_helper(exe, new_exe, relaunch, version):
-    try:
-        script = helper_script(exe, new_exe, os.getpid(), relaunch, version)
+        script = SHORTCUT_PS.replace('@TARGET@', str(target).replace("'", "''"))
         encoded = base64.b64encode(script.encode('utf-16-le')).decode('ascii')
-        command = ('powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass '
-                   '-EncodedCommand ' + encoded)
-        subprocess.Popen(command, creationflags=subprocess.DETACHED_PROCESS
-                         | subprocess.CREATE_NO_WINDOW, close_fds=True,
-                         cwd=str(Path(exe).parent))
-    except OSError as error:
-        note(f'cannot start the powershell helper: {error}')
-        return False
-    note('powershell helper started')
-    return True
-
-
-def start_batch_helper(exe, new_exe, relaunch):
-    try:
-        script = write_swap_script()
-    except OSError as error:
-        note(f'cannot write the swap script: {error}')
-        return False
-    target, staged, log = _short_path(exe), _short_path(new_exe), _short_path(log_path())
-    command = f'cmd.exe /S /c ""{script}" "{target}" "{staged}" {os.getpid()} ' \
-              f'{"1" if relaunch else "0"}" "{log}""'
-    note('trying the batch fallback')
-    try:
-        subprocess.Popen(command, creationflags=subprocess.DETACHED_PROCESS
-                         | subprocess.CREATE_NEW_PROCESS_GROUP, close_fds=True,
-                         cwd=str(Path(exe).parent))
-    except OSError as error:
-        note(f'cannot start the swap script: {error}')
-        return False
-    return True
-
-
-def grant_folder_rights():
-    """Ask Windows once, with a UAC prompt, to let this user write beside the exe.
-
-    Only needed on a machine whose app folder was created by an elevated copy or by
-    another account. After it succeeds every update is silent again.
-    """
-    exe = running_exe()
-    if exe is None:
-        return False, 'هذا تشغيل من الكود المصدري، فما اكو مجلد برنامج نصلحه.'
-    if os.name != 'nt':
-        return False, 'هذا مو Windows.'
-    folder = str(exe.parent)
-    user = os.environ.get('USERNAME', '')
-    if not user:
-        return False, 'ما عرفنا اسم المستخدم.'
-    argument = f'/grant "{user}":(OI)(CI)M /T /C "{folder}"'
-    try:
-        import ctypes
-        code = ctypes.windll.shell32.ShellExecuteW(None, 'runas', 'icacls.exe',
-                                                   argument, None, 1)
-    except Exception as error:
-        note(f'cannot ask for elevation: {error}')
-        return False, f'ما قدرنا نطلب صلاحية المدير: {error}'
-    if code <= 32:
-        note(f'elevation refused or failed: {code}')
-        return False, 'انلغى طلب صلاحية المدير، فما انصلح شي.'
-    left = write_blocker(exe)
-    if left:
-        return False, left
-    note('folder rights granted')
-    return True, 'انصلحت الصلاحيات — التحديث يصير يشتغل لحاله من هنا ورايح.'
-
-
-def status_path():
-    return updates_dir() / 'apply.json'
-
-
-def write_status(data):
-    try:
-        path = status_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
-    except OSError:
-        pass
-
-
-def take_apply_result():
-    """What the last hand-off ended up doing: read once, by the next start."""
-    path = status_path()
-    try:
-        if not path.is_file():
-            return None
-        data = json.loads(path.read_text(encoding='utf-8'))
-        path.unlink(missing_ok=True)
-        return data if isinstance(data, dict) else None
-    except (OSError, ValueError):
-        try:
-            path.unlink(missing_ok=True)
-        except OSError:
-            pass
-        return None
-
-
-def write_blocker(exe):
-    """An Arabic sentence when the folder will not take a new file, empty when it will.
-
-    Asked before any helper starts: a swap that cannot write beside the exe is a fact
-    about the folder, and saying it now beats failing three steps later.
-    """
-    probe = Path(exe).with_name('.multaqa-write-test')
-    try:
-        probe.write_bytes(b'ok')
-        probe.unlink(missing_ok=True)
-        return ''
-    except OSError as error:
-        try:
-            probe.unlink(missing_ok=True)
-        except OSError:
-            pass
-        detail = str(getattr(error, 'strerror', '') or error)
-        return f'مجلد البرنامج ما يسمح بالكتابة ({type(error).__name__}: {detail})'
-
-
-def apply(new_exe, target=None, relaunch=False, version=''):
-    """Hand the swap to a helper and let the caller close the window.
-
-    Returns False when there is nothing safe to swap: running from source, a missing
-    download, or a platform that cannot start a helper. Whatever the helper then does
-    is written to the status file, and the next start shows it in the app.
-    """
-    exe = Path(target) if target else running_exe()
-    new_exe = Path(new_exe)
-    if exe is None or not exe.is_file() or not new_exe.is_file():
-        return False
-    if os.name != 'nt':
-        return False
-    blocked = write_blocker(exe)
-    if blocked:
-        # nothing to hand over: the folder refuses writes, so a helper would only fail
-        write_status(dict(state='failed', step='access', message=blocked,
-                          version=str(version or '')))
-        note(f'cannot write beside the exe: {blocked}')
-        return False
-    write_status(dict(state='pending', step='start', message='', version=str(version or '')))
-    note(f'handing over to the update helper (relaunch={bool(relaunch)}, version={version})')
-    if start_powershell_helper(exe, new_exe, relaunch, version):
+        subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive',
+                        '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
+                       creationflags=subprocess.CREATE_NO_WINDOW, timeout=20, check=False)
+        note(f'desktop shortcut points at {target}')
         return True
-    return start_batch_helper(exe, new_exe, relaunch)
+    except Exception as error:
+        note(f'cannot refresh the desktop shortcut: {error}')
+        return False
 
 
 def clear_leftovers():

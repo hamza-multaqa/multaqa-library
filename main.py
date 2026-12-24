@@ -35,7 +35,7 @@ import updater
 
 APP_NAME = 'مكتبة الملتقى'
 APP_TAG = 'معاً .. نحو مستقبل أفضل'
-VERSION = '1.9'
+VERSION = '1.10'
 DUPLEX, SIMPLEX = 'وجهين', 'وجه واحد'
 # The calendar the footer writes and every report range is read in.
 MONTHS = ['كانون الثاني', 'شباط', 'آذار', 'نيسان', 'أيار', 'حزيران', 'تموز', 'آب',
@@ -1485,7 +1485,7 @@ class UpdateWorker(QThread):
 
 
 class App(QMainWindow):
-    def __init__(self, catalog):
+    def __init__(self, catalog, handed_off=False):
         super().__init__()
         self.catalog = catalog
         self.rate, self.theme_name, self.books = catalog.load()
@@ -1537,6 +1537,7 @@ class App(QMainWindow):
         self.apply_theme()
         if hasattr(self.centralWidget(), 'set_bg'):
             self.centralWidget().set_bg(self.colors['bg'])
+        self.handed_off = handed_off
         self.route('home')
         if not self.books and self.importer.books:
             # an empty library opens where the books are downloaded from
@@ -1611,11 +1612,6 @@ class App(QMainWindow):
             if not worker.wait(700):
                 worker.terminate()
                 worker.wait(300)
-        # An update he put off installs on the way out: the next start is the new build,
-        # and nothing changed under his hands while the counter was busy.
-        if self.update_ready and not self.updating and updater.running_exe() is not None:
-            self.updating = updater.apply(Path(self.update_ready['exe']), relaunch=False,
-                                          version=self.update_ready['version'])
         super().closeEvent(event)
 
     def release_field_focus(self):
@@ -1666,36 +1662,13 @@ class App(QMainWindow):
 
     # -------------------------------------------------------------- updates
     def report_apply_result(self):
-        """What the last hand-off did, said once on home: a version, or a reason."""
-        result = updater.take_apply_result()
-        if not result:
+        """A build that was started by a hand-off says so once, on home."""
+        if not self.handed_off:
             return
-        version = str(result.get('version') or '')
-        state = str(result.get('state') or '')
         page = self.pages.get('home')
-        if state != 'failed' and version and version == VERSION:
-            # the build that is starting is the one the helper put in place. A helper
-            # that died before reporting leaves 'pending', and the version proves it worked.
-            tell = getattr(page, 'show_updated', None)
-            if tell is not None:
-                tell(VERSION)
-            return
-        if state == 'retry':
-            # he simply still had the app open; the next close tries again, quietly
-            self.say_update(str(result.get('message') or ''))
-            return
-        detail = str(result.get('message') or '').strip()
-        step = STEP_NAMES.get(str(result.get('step') or ''), '')
-        if step and detail:
-            message = f'ما تثبّت التحديث — {step}. {detail}'
-        elif step:
-            message = f'ما تثبّت التحديث — {step}.'
-        else:
-            message = detail or 'ما تثبّت التحديث — البرنامج بعده على نسخته القديمة.'
-        self.say_update(message)
-        warn = getattr(page, 'show_update_failed', None)
-        if warn is not None:
-            warn(message)
+        tell = getattr(page, 'show_updated', None)
+        if tell is not None:
+            tell(VERSION)
 
     def check_updates_quietly(self):
         """The startup look: no window, no message, and nothing at all without a link."""
@@ -1746,9 +1719,12 @@ class App(QMainWindow):
         self.say_update(message)
 
     def update_downloaded(self, release):
-        """A checked copy is on disk. Nobody is asked: it installs when the app closes."""
+        """A verified build is on disk. Nothing is replaced: the next start hands off."""
         self.update_ready = release
-        self.say_update(f"نسخة {release['version']} نزلت — تتثبت لحالها لما تسكّر البرنامج.")
+        updater.ensure_shortcut(Path(release['exe']))
+        updater.prune_versions(keep=2, running=updater.running_exe())
+        self.say_update(f"نسخة {release['version']} نزلت — تفتح البرنامج من نفس الأيقونة "
+                        f'وتشتغل النسخة الجديدة.')
 
     def set_update_url(self, url):
         """Save the manifest address, or clear it to stop asking."""
@@ -4039,12 +4015,6 @@ class SettingsPage(QWidget):
         self.update_note = label(app.update_status or '', 'Muted', align=Qt.AlignLeft, wrap=True)
         self.content.addWidget(self.update_note)
         self.content.addStretch(1)
-        self.fix_button = QPushButton('إصلاح صلاحيات مجلد البرنامج')
-        self.fix_button.setObjectName('Ghost')
-        self.fix_button.setCursor(Qt.PointingHandCursor)
-        self.fix_button.setFixedHeight(34)
-        self.fix_button.clicked.connect(self.fix_folder)
-        self.content.addWidget(self.fix_button, 0, Qt.AlignLeft)
         self.content.addWidget(label('إذا تكرر خطأ بالتحديث، مجلد البيانات فيه ملف update.log يبيّن '
                                      'شنو صار.', 'FieldLabel', align=Qt.AlignLeft, wrap=True))
 
@@ -4054,12 +4024,6 @@ class SettingsPage(QWidget):
     def toggle_auto(self):
         self.app.set_update_auto(self.auto_button.isChecked())
         self.sync_auto()
-
-    def fix_folder(self):
-        """One UAC prompt, once: let this user write beside the exe for good."""
-        ok, message = updater.grant_folder_rights()
-        self.update_note.setText(message)
-        self.app.say_update(message)
 
     def save_update_url(self):
         url = self.url_box.text().strip()
@@ -4822,6 +4786,11 @@ def load_fonts():
 
 
 def main():
+    # Before anything else: if a newer verified build is waiting in the versions folder,
+    # start it and leave. The running EXE never writes to its own folder, so an update
+    # cannot be blocked by a lock, a permission or an antivirus rule.
+    if updater.handoff_if_newer(VERSION):
+        return
     # Qt 6 scales high-DPI screens by itself; setting the Qt 5 attribute there only warns.
     if int(qVersion().split('.')[0]) < 6 and hasattr(Qt, 'AA_EnableHighDpiScaling'):
         QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
@@ -4836,7 +4805,8 @@ def main():
     app.setLayoutDirection(Qt.RightToLeft)
     folder = store.current_folder()
     catalog = store.Catalog(folder)
-    window = App(catalog)
+    window = App(catalog, handed_off=any(str(arg).startswith('--handoff')
+                                          for arg in sys.argv))
     # open inside whatever screen he is on: a 1180 window on a 1100 screen hides its
     # left edge, which is what cut the الأقسام names on his laptop
     screen = QApplication.primaryScreen()
