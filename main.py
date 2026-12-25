@@ -35,7 +35,7 @@ import updater
 
 APP_NAME = 'مكتبة الملتقى'
 APP_TAG = 'معاً .. نحو مستقبل أفضل'
-VERSION = '1.16'
+VERSION = '1.17'
 DUPLEX, SIMPLEX = 'وجهين', 'وجه واحد'
 # The calendar the footer writes and every report range is read in.
 MONTHS = ['كانون الثاني', 'شباط', 'آذار', 'نيسان', 'أيار', 'حزيران', 'تموز', 'آب',
@@ -3132,12 +3132,12 @@ class ViewerPage(QWidget):
         self.rail_scroll.widget().installEventFilter(self)
         self.thumbs = []
         column.addWidget(self.rail_scroll, 1)
-        # right to left: the strip of pages, the book, then the details and the print
-        # controls. The strip used to sit on the far left, which is backwards for a
-        # reader whose book opens on the right.
-        box.addWidget(thumbs)
-        box.addWidget(centre, 1)
+        # The panels stay where he knows them: the details and the print controls on the
+        # right, the book in the middle, the strip of pages on the left. Only the strip
+        # itself answers a click now.
         box.addWidget(details)
+        box.addWidget(centre, 1)
+        box.addWidget(thumbs)
         outer.addWidget(row, 1)
         # the print strip runs the whole width under the three panels, so its sentence
         # never has to be cut short in a narrow window
