@@ -35,7 +35,7 @@ import updater
 
 APP_NAME = 'مكتبة الملتقى'
 APP_TAG = 'معاً .. نحو مستقبل أفضل'
-VERSION = '1.15'
+VERSION = '1.16'
 DUPLEX, SIMPLEX = 'وجهين', 'وجه واحد'
 # The calendar the footer writes and every report range is read in.
 MONTHS = ['كانون الثاني', 'شباط', 'آذار', 'نيسان', 'أيار', 'حزيران', 'تموز', 'آب',
@@ -3034,7 +3034,6 @@ class ViewerPage(QWidget):
         closer.setObjectName('Ghost')
         closer.clicked.connect(lambda: app.route('books'))
         side.addWidget(closer)
-        box.addWidget(details)
         centre = QFrame()
         centre.setObjectName('Panel')
         middle = QVBoxLayout(centre)
@@ -3057,13 +3056,15 @@ class ViewerPage(QWidget):
             button.clicked.connect(slot)
             return button
 
-        # page navigation group, then a rule, then the zoom group
-        toolbar.addWidget(step('chevron', lambda: self.turn(-1)))
+        # Page navigation group, then a rule, then the zoom group. The arrow on the
+        # right goes forward: it is the one every other program on his PC uses for
+        # "next", and the page counter beside it counts up with it.
+        toolbar.addWidget(step('chevron', lambda: self.turn(1), turn=True))
         self.page_label = label('1 / 1', 'Muted')
         self.page_label.setFixedWidth(74)
         self.page_label.setAlignment(Qt.AlignCenter)
         toolbar.addWidget(self.page_label)
-        toolbar.addWidget(step('chevron', lambda: self.turn(1), turn=True))
+        toolbar.addWidget(step('chevron', lambda: self.turn(-1)))
         rule = QFrame()
         rule.setObjectName('Sep')
         rule.setFixedSize(1, 22)
@@ -3096,12 +3097,12 @@ class ViewerPage(QWidget):
         scroll.setAlignment(Qt.AlignCenter)
         scroll.setWidget(self.stage)
         scroll.viewport().installEventFilter(self)
+        scroll.widget().installEventFilter(self)
         # the range only becomes real once the page has been laid out, so the jump to
         # the start of a zoomed page waits for it instead of firing into an empty range
         scroll.horizontalScrollBar().rangeChanged.connect(self.start_of_page)
         self.scroll = scroll
         middle.addWidget(scroll, 1)
-        box.addWidget(centre, 1)
         thumbs = QFrame()
         thumbs.setObjectName('Panel')
         thumbs.setFixedWidth(126)
@@ -3127,15 +3128,23 @@ class ViewerPage(QWidget):
         self.rail_box.addStretch(1)
         self.rail_scroll.setWidget(self.rail)
         self.rail_scroll.verticalScrollBar().valueChanged.connect(self.fill_thumbs)
+        self.rail_scroll.viewport().installEventFilter(self)
+        self.rail_scroll.widget().installEventFilter(self)
         self.thumbs = []
         column.addWidget(self.rail_scroll, 1)
+        # right to left: the strip of pages, the book, then the details and the print
+        # controls. The strip used to sit on the far left, which is backwards for a
+        # reader whose book opens on the right.
         box.addWidget(thumbs)
+        box.addWidget(centre, 1)
+        box.addWidget(details)
         outer.addWidget(row, 1)
         # the print strip runs the whole width under the three panels, so its sentence
         # never has to be cut short in a narrow window
         self.print_status = PrintStatus(app.colors['accent'])
         self.print_status.stop.clicked.connect(self.stop_print)
         outer.addWidget(self.print_status)
+        self.setFocusPolicy(Qt.StrongFocus)      # the arrow keys turn the pages
         self.index = 0
         self.zoom_level = 100
         self.stage_cache = {}          # the last few page images, at the sizes just asked for
@@ -3158,6 +3167,7 @@ class ViewerPage(QWidget):
         self.rows['grade'].setText(book['grade'])
         self.rows['sheets'].setText(f"{sheets:,} ورقة  ·  {book['pages']:,} صفحة")
         self.rows['price'].setText(money(self.app.price_for(book)))
+        self.setFocus()                     # the arrow keys work without clicking first
         self.range_box.setText('')          # a new book has its own pages, so start whole
         self.range_changed()
         self.build_rail(book['pages'])
@@ -3175,8 +3185,8 @@ class ViewerPage(QWidget):
             item['holder'].deleteLater()
         self.thumbs = []
         for number in range(max(1, pages)):
-            holder = QFrame()
-            holder.setObjectName('Inset')
+            holder = Thumb(number)
+            holder.picked.connect(self.go_to)
             cell = QVBoxLayout(holder)
             cell.setContentsMargins(5, 5, 5, 5)
             cell.setSpacing(3)
@@ -3217,13 +3227,36 @@ class ViewerPage(QWidget):
             QTimer.singleShot(0, self.draw)
 
     def eventFilter(self, watched, event):
-        """Ctrl with the wheel zooms the page, the way every viewer does it."""
-        if (watched is getattr(self.scroll, 'viewport', lambda: None)()
-                and event.type() == QEvent.Wheel
-                and event.modifiers() & Qt.ControlModifier):
+        """The wheel moves the page and the strip of pages; Ctrl with it zooms.
+
+        The page is a label inside the scrolling area, and a wheel event over that label
+        never reached the bar that moves it: the wheel did nothing unless the pointer sat
+        on the thin margin beside the page. Both are handled here, so the wheel works
+        wherever the pointer is.
+        """
+        if event.type() != QEvent.Wheel:
+            return super().eventFilter(watched, event)
+        area = self.scroll_area_for(watched)
+        if area is None:
+            return super().eventFilter(watched, event)
+        if area is self.scroll and event.modifiers() & Qt.ControlModifier:
             self.zoom(10 if event.angleDelta().y() > 0 else -10)
             return True
-        return super().eventFilter(watched, event)
+        bar = area.verticalScrollBar()
+        if bar.maximum() <= bar.minimum():
+            return super().eventFilter(watched, event)     # nothing to move
+        notches = (event.angleDelta().y() or event.angleDelta().x()) / 120.0
+        bar.setValue(bar.value() - int(notches * max(30, bar.singleStep() * 4)))
+        return True
+
+    def scroll_area_for(self, watched):
+        """Which of the two scrolling areas a wheel over this widget belongs to."""
+        for area in (getattr(self, 'scroll', None), getattr(self, 'rail_scroll', None)):
+            if area is None:
+                continue
+            if watched in (area.viewport(), area.widget()):
+                return area
+        return None
 
     def draw(self):
         if not self.book:
@@ -3245,8 +3278,11 @@ class ViewerPage(QWidget):
             view = self.scroll.viewport()
             self.stage.setFixedSize(max(int(shown.width()) + 2, view.width() - 2),
                                     max(int(shown.height()) + 2, view.height() - 2))
+        if self.scroll_home:
+            QTimer.singleShot(0, self.start_of_page)
         self.page_label.setText(f"{self.index + 1} / {self.book['pages']}")
         self.zoom_label.setText(f'{self.zoom_level}%')
+        self.mark_current()
 
     def start_of_page(self, *_range):
         """Top of the page and its right edge: where Arabic text begins.
@@ -3256,11 +3292,15 @@ class ViewerPage(QWidget):
         """
         if not self.scroll_home:
             return
+        horizontal = self.scroll.horizontalScrollBar()
+        vertical = self.scroll.verticalScrollBar()
+        if horizontal.maximum() <= horizontal.minimum() and vertical.maximum() <= vertical.minimum():
+            return                  # not laid out yet: rangeChanged calls again
         self.scroll_home = False
         # both at their minimum: in this right-to-left window the horizontal bar counts
         # from the right, so its minimum is the right edge of the page
-        for bar in (self.scroll.horizontalScrollBar(), self.scroll.verticalScrollBar()):
-            bar.setValue(bar.minimum())
+        horizontal.setValue(horizontal.minimum())
+        vertical.setValue(vertical.minimum())
 
     def page_image(self, path, index, width, ratio=1.0):
         """The page drawn at the size it will be shown, in the screen's own pixels.
@@ -3351,10 +3391,62 @@ class ViewerPage(QWidget):
                 head = 'صفحات مختارة'
         self.range_note.setText(f'{head}\n{pages:,} صفحة · {sheets:,} ورقة · {money(price)}')
 
-    def turn(self, delta):
+    def keyPressEvent(self, event):
+        """The arrow keys turn pages, the same way the arrows beside the counter do."""
+        if event.key() in (Qt.Key_Right, Qt.Key_Down, Qt.Key_PageDown):
+            self.turn(1)
+            event.accept()
+            return
+        if event.key() in (Qt.Key_Left, Qt.Key_Up, Qt.Key_PageUp):
+            self.turn(-1)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def go_to(self, index):
+        """Open one page from the strip: same jump the arrows make, to the page picked."""
         if not self.book:
             return
-        self.index = min(max(0, self.index + delta), self.book['pages'] - 1)
+        index = min(max(0, int(index)), self.book['pages'] - 1)
+        if index == self.index:
+            return
+        self.index = index
+        self.scroll_home = True
+        self.draw()
+        self.keep_thumb_in_view(index)
+
+    def keep_thumb_in_view(self, index):
+        """Scroll the strip so the page just opened is the one you can see."""
+        for item in self.thumbs:
+            if item['page'] == index:
+                self.rail_scroll.ensureWidgetVisible(item['holder'], 0, 40)
+                return
+
+    def mark_current(self):
+        """Outline the page the viewer is on, so the strip and the counter agree."""
+        gold = theme.GOLD
+        for item in self.thumbs:
+            current = item['page'] == self.index
+            if item.get('current') == current:
+                continue
+            item['current'] = current
+            item['holder'].setStyleSheet(
+                f'QFrame#Inset {{ border: 2px solid {gold}; }}' if current else '')
+
+    def turn(self, delta):
+        """Next or previous page. Each one arrives at its right edge, as the first does.
+
+        A page turned to while zoomed kept the scroll position of the page before it, so
+        it landed on its left side and the reader saw the end of every line instead of
+        the start.
+        """
+        if not self.book:
+            return
+        index = min(max(0, self.index + delta), self.book['pages'] - 1)
+        if index == self.index:
+            return
+        self.index = index
+        self.scroll_home = True
         self.draw()
 
     def edit_price(self):
@@ -3775,6 +3867,28 @@ class PageSender(QObject):
             return
         self.spoken = True
         self.finished.emit(ok, message)
+
+
+class Thumb(QFrame):
+    """One page in the strip beside the book: click it and the viewer opens that page.
+
+    The strip used to be pictures with no answer to a click, so pressing page 2 or 3 did
+    nothing at all and the book stayed where it was.
+    """
+
+    picked = Signal(int)
+
+    def __init__(self, page, parent=None):
+        super().__init__(parent)
+        self.page = page
+        self.setObjectName('Inset')
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip(f'افتح الصفحة {page + 1}')
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.picked.emit(self.page)
+        super().mouseReleaseEvent(event)
 
 
 class PrintStatus(QFrame):
