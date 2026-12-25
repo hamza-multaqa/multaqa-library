@@ -229,6 +229,37 @@ class FetchTest(unittest.TestCase):
                           return_value={'https': 'http://10.0.0.1:8080', 'no': ''}):
             self.assertEqual(updater.system_proxies(), {'https': 'http://10.0.0.1:8080'})
 
+    def test_a_certificate_the_suite_signed_says_which_fix(self):
+        """Kaspersky re-signs TLS with its own root: the sentence must not blame the clock."""
+        inner = ssl.SSLCertVerificationError(1, 'certificate verify failed: unable to get local issuer certificate')
+        inner.verify_message = 'unable to get local issuer certificate'
+        sentence = updater.connection_sentence(URLError(inner))
+        self.assertIn('شهادة الأمان', sentence)
+        self.assertIn('موثوقة', sentence)
+        self.assertNotIn('ساعة', sentence)
+
+    def test_an_expired_certificate_blames_the_clock(self):
+        inner = ssl.SSLCertVerificationError(1, 'certificate verify failed: certificate has expired')
+        inner.verify_message = 'certificate has expired'
+        sentence = updater.connection_sentence(URLError(inner))
+        self.assertIn('ساعة الحاسبة', sentence)
+        self.assertIn('التاريخ والوقت', sentence)
+
+    def test_a_renamed_certificate_blames_what_sits_in_the_middle(self):
+        inner = ssl.SSLCertVerificationError(1, 'certificate verify failed: Hostname mismatch')
+        inner.verify_message = 'Hostname mismatch, certificate is not valid for github.com'
+        self.assertIn('وسيط', updater.connection_sentence(URLError(inner)))
+
+    def test_verification_is_never_switched_off(self):
+        context = updater.ssl_context()
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(context.check_hostname)
+
+    def test_the_machine_store_is_read_beside_the_user_one(self):
+        if os.name != 'nt':
+            self.assertEqual(updater.machine_root_certificates(), [])
+            self.assertEqual(updater.user_root_certificates(), [])
+
     def test_a_registry_certificate_blob_becomes_pem(self):
         der = b'\x30\x03\x02\x01\x01'
         blob = b'\x00' * 12 + der
