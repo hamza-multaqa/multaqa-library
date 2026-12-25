@@ -1,2 +1,3 @@
 PySide6-Essentials>=6.6
 pypdfium2>=4.30
+truststore>=0.9

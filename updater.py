@@ -13,6 +13,7 @@ failure is a sentence, never a half-installed program.
 """
 import base64
 import hashlib
+from datetime import datetime
 import json
 import os
 import re
@@ -155,13 +156,8 @@ def blob_as_pem(blob):
     return '-----BEGIN CERTIFICATE-----\n' + body + '-----END CERTIFICATE-----\n'
 
 
-def user_root_certificates():
-    """The trusted roots in the current user's Windows store.
-
-    Python trusts the machine's roots. A security suite that inspects HTTPS installs its
-    own root for the user, and without it every connection from this program is refused
-    with a certificate error while the browser on the same PC opens the same address.
-    """
+def root_certificates(hive, label):
+    """Every trusted root in one Windows store, as PEM."""
     if os.name != 'nt':
         return []
     try:
@@ -170,7 +166,7 @@ def user_root_certificates():
         return []
     found = []
     try:
-        root = winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+        root = winreg.OpenKey(hive,
                               r'Software\Microsoft\SystemCertificates\Root\Certificates')
     except OSError:
         return []
@@ -195,21 +191,74 @@ def user_root_certificates():
             root.Close()
         except Exception:
             pass
+    note(f'{len(found)} root(s) read from the {label} store')
     return found
 
 
-def ssl_context():
-    """A verified context that also trusts the roots this user's own store carries."""
+def user_root_certificates():
+    """The trusted roots in the current user's Windows store."""
+    return root_certificates('HKEY_CURRENT_USER', 'user')
+
+
+def machine_root_certificates():
+    """The trusted roots in the whole machine store: where a security suite puts its own.
+
+    Kaspersky installs its interception root machine-wide, so a build that reads only
+    the user store cannot see it.
+    """
+    return root_certificates('HKEY_LOCAL_MACHINE', 'machine')
+
+
+def system_context():
+    """Verification handed to Windows itself, so the same roots the browser uses.
+
+    Kaspersky, and most suites that scan encrypted connections, re-signs every TLS
+    connection with its own root. That root lives in the Windows certificate store,
+    which the browser trusts and a Python build does not, so the update check was
+    refused on a machine whose browser opened the same address happily. truststore
+    makes OpenSSL ask Windows to verify, so exactly what this PC trusts is trusted
+    here too, including a root that exists only machine-wide.
+    """
+    try:
+        import truststore
+    except Exception as error:
+        note(f'truststore unavailable: {describe(error)}')
+        return None
+    try:
+        return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    except Exception as error:
+        note(f'truststore refused: {describe(error)}')
+        return None
+
+
+def bundled_context():
+    """The fallback: Python's roots plus every root this PC carries.
+
+    Only used when truststore cannot be used at all. Both Windows hives are read here:
+    a security suite usually installs its interception root for the whole machine, and
+    a build that reads only the user store misses it.
+    """
     context = ssl.create_default_context()
-    extra = user_root_certificates()
+    extra = user_root_certificates() + machine_root_certificates()
+    loaded = 0
     for pem in extra:
         try:
             context.load_verify_locations(cadata=pem)
+            loaded += 1
         except (ssl.SSLError, ValueError):
             continue
-    if extra:
-        note(f'trusted {len(extra)} certificate(s) from the user store')
+    if loaded:
+        note(f'trusted {loaded} certificate(s) from the stores on this PC')
     return context
+
+
+def ssl_context():
+    """The context every request uses: this PC trust, never a blind accept."""
+    context = system_context()
+    if context is not None:
+        note('verifying with the certificate store of this PC')
+        return context
+    return bundled_context()
 
 
 def opener():
@@ -227,11 +276,47 @@ def describe(error):
     return f'{type(error).__name__}: {error}'
 
 
+def certificate_reason(error):
+    """Everything a certificate failure says about itself, in one lowercase line.
+
+    A URLError keeps the real SSLCertVerificationError one level down, and that one
+    carries the sentence that names the fix: expired, self-signed, wrong host.
+    """
+    parts = []
+    seen = error
+    for _ in range(3):
+        if seen is None:
+            break
+        for attr in ('verify_message', 'strerror'):
+            value = getattr(seen, attr, None)
+            if isinstance(value, str):
+                parts.append(value.lower())
+        seen = getattr(seen, 'reason', None)
+    parts.append(describe(error).lower())
+    return ' '.join(parts)
+
+
+def certificate_sentence(error):
+    """Which certificate failure this is, in the words that say what to do about it."""
+    reason = certificate_reason(error)
+    if 'expired' in reason or 'not yet valid' in reason or 'notyetvalid' in reason:
+        now = datetime.now().strftime('%Y-%m-%d %H:%M')
+        return (f'ساعة الحاسبة مو مضبوطة — الحاسبة تقول {now}. '
+                'صحّح التاريخ والوقت من ويندوز وأعد المحاولة.')
+    if 'hostname' in reason or 'wrong host' in reason or 'ip address mismatch' in reason:
+        return 'الاتصال يمر عبر وسيط يغيّر الشهادة — شبكة أو برنامج حماية يفحص الاتصال.'
+    if ('self-signed' in reason or 'self signed' in reason or 'local issuer' in reason
+            or 'unable to get' in reason or 'unknown ca' in reason):
+        return ('شهادة الأمان مو موثوقة على هذي الحاسبة — شغّل البرنامج كمسؤول مرة، '
+                'أو خلّي برنامج الحماية يسمح له بالاتصال.')
+    return 'شهادة الأمان مرفوضة — جرّب تصحيح تاريخ الحاسبة، أو اسمح للبرنامج ببرنامج الحماية.'
+
+
 def connection_sentence(error):
     """One Arabic sentence that names what actually went wrong."""
     text = describe(error).lower()
     if 'certificate' in text or 'ssl' in text:
-        return 'شهادة الأمان مرفوضة — يمكن برنامج حماية يفحص الاتصال.'
+        return certificate_sentence(error)
     if 'timed out' in text or 'timeout' in text:
         return 'الاتصال بطيء وانتهت المدة — جرّب بعد شوي.'
     if 'name or service' in text or 'getaddrinfo' in text or 'nodename' in text:
