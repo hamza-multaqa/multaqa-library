@@ -50,7 +50,7 @@ jobs:
             url     = 'https://github.com/hamza-multaqa/multaqa-library/releases/latest/download/MultaqaLibrary.exe'
             sha256  = $sha
             size    = $size
-            notes   = 'فحص التحديث صار يتحمل إنترنت بطيء أو بروكسي أو برنامج حماية: يحاول مرتين، ينتظر أطول، ويستعمل شهادات الجهاز وبروكسيه، ويكتب سبب الفشل بالتفصيل بدفتر update.log.'
+            notes   = 'صفحة المعاينة صار بيها خانة للصفحات المطلوبة: تكتب 5-12 أو 3،7 ويطبع هذيك بس، والسعر ينحسب على الصفحات المختارة. والتكبير صار يكبّر الصفحة فعلاً ويرسمها بدقة كل مرة، فتبقى واضحة، وبيها زر ملاءمة يرجع الكتاب كله.'
           }
           $json = ($manifest | ConvertTo-Json) + "`n"
           [System.IO.File]::WriteAllText((Join-Path $PWD 'update.json'), $json, (New-Object System.Text.UTF8Encoding($false)))
