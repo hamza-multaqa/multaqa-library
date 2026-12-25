@@ -8,6 +8,13 @@ on:
 permissions:
   contents: write
 
+# Three commits in a row used to start three builds at once, and two of them raced
+# to create the same release: one won, the others died on "release already exists"
+# and left an empty release behind. Runs now queue, one at a time.
+concurrency:
+  group: build-and-release
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: windows-latest
@@ -50,7 +57,7 @@ jobs:
             url     = 'https://github.com/hamza-multaqa/multaqa-library/releases/latest/download/MultaqaLibrary.exe'
             sha256  = $sha
             size    = $size
-            notes   = 'فحص التحديث صار يثق بشهادات ويندوز نفسها، فيشتغل على الحاسبات اللي بيها برنامج حماية يفحص الاتصال (كاسبرسكي وغيره) بلا ما تنطفي حمايته. وإذا انرفضت الشهادة، الرسالة تكول السبب الحقيقي: ساعة الحاسبة، أو شهادة مو موثوقة، أو وسيط بالشبكة.'
+            notes   = 'صفحة المعاينة: تدوس على أي صفحة بالشريط فتفتح، والشريط رجع عاليمين مثل الكتاب العربي، والصفحة اللي انت بيها محدد عليها بإطار ذهبي. وأسهم القلب انعكست: › تقدّم و ‹ ترجّع، وأسهم الكيبورد نفس الشي. وفوق هذا كله: فحص التحديث صار يثق بشهادات ويندوز، فيشتغل ويا كاسبرسكي بلا ما تنطفي حمايته.'
           }
           $json = ($manifest | ConvertTo-Json) + "`n"
           [System.IO.File]::WriteAllText((Join-Path $PWD 'update.json'), $json, (New-Object System.Text.UTF8Encoding($false)))
@@ -66,5 +73,10 @@ jobs:
           gh release view $tag *> $null
           if ($LASTEXITCODE -ne 0) {
             gh release create $tag --title "Multaqa Library ${{ steps.manifest.outputs.version }}" --notes "تحديث تلقائي من المصدر"
+            if ($LASTEXITCODE -ne 0) {
+              # another run created it a moment ago: that is not a failure, carry on
+              Write-Host "release $tag already exists, uploading to it"
+            }
           }
           gh release upload $tag dist/MultaqaLibrary.exe update.json --clobber
+          if ($LASTEXITCODE -ne 0) { throw "uploading the release assets failed" }
