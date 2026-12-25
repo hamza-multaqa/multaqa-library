@@ -31,7 +31,7 @@ jobs:
         run: >
           pyinstaller --noconfirm --clean --windowed --onefile --noupx
           --name MultaqaLibrary --icon "assets\logo.ico"
-          --add-data "assets;assets" --collect-all pypdfium2 main.py
+          --add-data "assets;assets" --collect-all pypdfium2 --collect-all truststore main.py
 
       - name: Write update.json
         id: manifest
@@ -50,7 +50,7 @@ jobs:
             url     = 'https://github.com/hamza-multaqa/multaqa-library/releases/latest/download/MultaqaLibrary.exe'
             sha256  = $sha
             size    = $size
-            notes   = 'صفحة المعاينة صار بيها خانة للصفحات المطلوبة: تكتب 5-12 أو 3،7 ويطبع هذيك بس، والسعر ينحسب على الصفحات المختارة. والتكبير صار يكبّر الصفحة فعلاً ويرسمها بدقة كل مرة، فتبقى واضحة، وبيها زر ملاءمة يرجع الكتاب كله.'
+            notes   = 'فحص التحديث صار يثق بشهادات ويندوز نفسها، فيشتغل على الحاسبات اللي بيها برنامج حماية يفحص الاتصال (كاسبرسكي وغيره) بلا ما تنطفي حمايته. وإذا انرفضت الشهادة، الرسالة تكول السبب الحقيقي: ساعة الحاسبة، أو شهادة مو موثوقة، أو وسيط بالشبكة.'
           }
           $json = ($manifest | ConvertTo-Json) + "`n"
           [System.IO.File]::WriteAllText((Join-Path $PWD 'update.json'), $json, (New-Object System.Text.UTF8Encoding($false)))
