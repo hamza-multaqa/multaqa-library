@@ -11,7 +11,9 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from pypdf import PdfReader, PdfWriter
+from PySide6.QtCore import Qt
 from PySide6.QtPrintSupport import QPrinter
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 import main as app_main
@@ -183,6 +185,67 @@ class ViewerPrintTest(unittest.TestCase):
         self.viewer.range_box.setText('٥-١٢')
         self.assertEqual(self.viewer.range_box.text(), '5-12')
         self.assertEqual(self.viewer.picked_pages(), list(range(4, 12)))
+
+
+class StripAndArrowsTest(unittest.TestCase):
+    """The pages beside the book answer a click, and the arrows go the way he asked."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.qapp = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.pdf = self.base / 'كتاب.pdf'
+        writer = PdfWriter()
+        for _ in range(9):
+            writer.add_blank_page(width=432, height=580)
+        with self.pdf.open('wb') as out:
+            writer.write(out)
+        self.catalog = store.Catalog(self.base / 'data')
+        self.app = FakeApp(self.catalog, self.pdf)
+        self.viewer = app_main.ViewerPage(self.app)
+        self.viewer.resize(900, 620)
+        self.viewer.show()
+        self.viewer.show_book({'id': 'b1', 'title': 'كتاب', 'grade': 'الرابع', 'pages': 9})
+        self.qapp.processEvents()
+        self.addCleanup(self.close)
+
+    def close(self):
+        self.viewer.deleteLater()
+        self.qapp.processEvents()
+
+    def test_clicking_a_page_in_the_strip_opens_it(self):
+        self.assertEqual(self.viewer.index, 0)
+        QTest.mouseClick(self.viewer.thumbs[4]['holder'], Qt.LeftButton)
+        self.qapp.processEvents()
+        self.assertEqual(self.viewer.index, 4)
+        self.assertEqual(self.viewer.page_label.text(), '5 / 9')
+
+    def test_the_page_it_is_on_is_outlined_in_the_strip(self):
+        QTest.mouseClick(self.viewer.thumbs[2]['holder'], Qt.LeftButton)
+        self.qapp.processEvents()
+        self.assertIn('border', self.viewer.thumbs[2]['holder'].styleSheet())
+        self.assertEqual(self.viewer.thumbs[0]['holder'].styleSheet(), '')
+
+    def test_the_right_arrow_advances_and_the_left_one_goes_back(self):
+        self.viewer.setFocus()
+        QTest.keyClick(self.viewer, Qt.Key_Right)
+        self.assertEqual(self.viewer.index, 1)
+        QTest.keyClick(self.viewer, Qt.Key_Right)
+        self.assertEqual(self.viewer.index, 2)
+        QTest.keyClick(self.viewer, Qt.Key_Left)
+        self.assertEqual(self.viewer.index, 1)
+
+    def test_turning_does_not_run_off_the_ends(self):
+        for _ in range(20):
+            self.viewer.turn(1)
+        self.assertEqual(self.viewer.index, 8)
+        for _ in range(20):
+            self.viewer.turn(-1)
+        self.assertEqual(self.viewer.index, 0)
 
 
 class SharpnessTest(unittest.TestCase):
