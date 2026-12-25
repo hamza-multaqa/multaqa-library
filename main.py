@@ -14,8 +14,8 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pypdfium2 as pdfium
-from PySide6.QtCore import (QBuffer, QDate, QLocale, QObject, QPoint, QPointF, QRectF, QSize,
-                            QSizeF, Qt, QThread, QTimer, Signal, qVersion)
+from PySide6.QtCore import (QBuffer, QDate, QEvent, QLocale, QObject, QPoint, QPointF, QRectF,
+                            QSize, QSizeF, Qt, QThread, QTimer, Signal, qVersion)
 from PySide6.QtGui import (QBrush, QColor, QFont, QFontDatabase, QFontMetrics, QIcon, QImage,
                            QLinearGradient, QPageLayout, QPageSize, QPainter, QPainterPath,
                            QPalette, QPen, QPixmap, QRadialGradient, QTransform)
@@ -35,7 +35,7 @@ import updater
 
 APP_NAME = 'مكتبة الملتقى'
 APP_TAG = 'معاً .. نحو مستقبل أفضل'
-VERSION = '1.13'
+VERSION = '1.14'
 DUPLEX, SIMPLEX = 'وجهين', 'وجه واحد'
 # The calendar the footer writes and every report range is read in.
 MONTHS = ['كانون الثاني', 'شباط', 'آذار', 'نيسان', 'أيار', 'حزيران', 'تموز', 'آب',
@@ -325,6 +325,70 @@ def papers(pages):
     return math.ceil(pages / 2)
 
 
+# A shop types on an Arabic keyboard, so ٥ and 5 have to mean the same page.
+ARABIC_DIGITS = str.maketrans('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹', '01234567890123456789')
+
+
+class PageRangeError(ValueError):
+    """A typed page range that cannot be read, carrying the sentence to show him."""
+
+
+def parse_pages(text, total):
+    """The pages a typed range asks for, as zero-based indexes.
+
+    Empty means the whole book. Reads «5», «5-12», «3,7-9», an open end like «5-»
+    or «-12», and Arabic digits. One rule for the field, the price and the print
+    path, so what he sees quoted is what actually prints.
+    """
+    total = max(1, int(total))
+    raw = (text or '').translate(ARABIC_DIGITS)
+    for dash in ('–', '—', '−', 'الى', 'إلى'):
+        raw = raw.replace(dash, '-')
+    raw = raw.replace('،', ',').replace(' ', '').replace('\u200f', '').replace('\u200e', '')
+    if not raw:
+        return list(range(total))
+    picked = set()
+    for chunk in raw.split(','):
+        if not chunk:
+            continue
+        if '-' in chunk:
+            first, _, last = chunk.partition('-')
+            if not (first or last):
+                raise PageRangeError('اكتب الصفحات بأرقام، مثل ٥–١٢ أو ٣،٧')
+            first, last = first or '1', last or str(total)
+            if not (first.isdigit() and last.isdigit()):
+                raise PageRangeError('اكتب الصفحات بأرقام، مثل ٥–١٢ أو ٣،٧')
+            first, last = int(first), int(last)
+            if first > last:
+                raise PageRangeError(f'المدى {first}-{last} مقلوب: ابدأ بالأصغر')
+            for number in range(first, last + 1):
+                if not 1 <= number <= total:
+                    raise PageRangeError(f'الصفحة {number} مو موجودة — الكتاب {total} صفحة')
+                picked.add(number - 1)
+        else:
+            if not chunk.isdigit():
+                raise PageRangeError('اكتب الصفحات بأرقام، مثل ٥–١٢ أو ٣،٧')
+            number = int(chunk)
+            if not 1 <= number <= total:
+                raise PageRangeError(f'الصفحة {number} مو موجودة — الكتاب {total} صفحة')
+            picked.add(number - 1)
+    if not picked:
+        raise PageRangeError('اكتب الصفحات بأرقام، مثل ٥–١٢ أو ٣،٧')
+    return sorted(picked)
+
+
+def page_blocks(picked):
+    """The selected pages as runs of neighbours: [5, 6, 7, 12] -> [(5, 7), (12, 12)]."""
+    blocks = []
+    for index in picked:
+        number = index + 1
+        if blocks and number == blocks[-1][1] + 1:
+            blocks[-1][1] = number
+        else:
+            blocks.append([number, number])
+    return [tuple(block) for block in blocks]
+
+
 def day_label(value):
     """A day written the way the footer writes today's date: الأربعاء ٢٤ كانون الأول."""
     return f'{WEEKDAYS[value.weekday()]} {value.day} {MONTHS[value.month - 1]}'
@@ -371,10 +435,14 @@ def crop_photo(path, width, height):
     return out
 
 
-def page_pixmap(path, index=0, width=320):
-    """Render one PDF page with pypdfium2."""
+def page_pixmap(path, index=0, width=320, cache=True):
+    """Render one PDF page with pypdfium2.
+
+    `cache=False` is for the viewer, which asks for a fresh size at every zoom step:
+    keeping those would fill memory with one full-page bitmap per step.
+    """
     key = ('page', str(path), index, width)
-    if key in _CACHE:
+    if cache and key in _CACHE:
         return _CACHE[key]
     try:
         document = pdfium.PdfDocument(str(path))
@@ -388,7 +456,8 @@ def page_pixmap(path, index=0, width=320):
         # the page blank for the rest of the session even after the cause was gone.
         log_error(f'page_pixmap({Path(path).name}, page {index + 1})', error)
         return QPixmap()
-    _CACHE[key] = pix
+    if cache:
+        _CACHE[key] = pix
     return pix
 
 
@@ -1870,20 +1939,23 @@ class App(QMainWindow):
             return override
         return self.sheets_for(book) * self.rate
 
-    def record_sale(self, book, mode, price=None, copies=1):
+    def record_sale(self, book, mode, price=None, copies=1, pages=None):
         """Log a printed order: one row per order, with the copies and the total paid.
 
         One row keeps the day's takings and order count straight; the sheets stored are
-        the paper actually used (per-copy sheets x copies).
+        the paper actually used (per-copy sheets x copies). `pages` is how much of the
+        book was printed: a chapter printed for a student is priced and logged on its
+        own pages, not on the whole book.
         """
         copies = max(1, int(copies))
-        sheets = papers(book['pages']) if mode == DUPLEX else book['pages']
+        total = book['pages'] if pages is None else max(1, int(pages))
+        sheets = papers(total) if mode == DUPLEX else total
         key = book.get('key') or book.get('id')
         # Same rule as the print centre quote: a hand-set price wins, else this mode's sheets.
         each = int(price) if price is not None else (self.prices.get(key) or sheets * self.rate)
         try:
             return self.catalog.add_sale(book['title'], sheets * copies, each * copies, mode=mode,
-                                         pages=book['pages'],
+                                         pages=total,
                                          book_id=book.get('key') or book.get('id'),
                                          grade=book.get('grade', ''), copies=copies)
         except Exception:
@@ -2924,6 +2996,26 @@ class ViewerPage(QWidget):
             inner.addWidget(value)
             side.addWidget(holder)
             self.rows[key] = value
+        # What to print of this book: a customer asking for one chapter is the common
+        # case, so the field sits with the details he already reads before printing.
+        wanted = QFrame()
+        wanted.setObjectName('Inset')
+        inner = QVBoxLayout(wanted)
+        inner.setContentsMargins(12, 8, 12, 8)
+        inner.setSpacing(4)
+        inner.addWidget(label('الصفحات المطلوبة', 'FieldLabel', align=Qt.AlignLeft))
+        self.range_box = QLineEdit()
+        self.range_box.setPlaceholderText('الكل')
+        self.range_box.setFixedHeight(32)
+        self.range_box.setAlignment(Qt.AlignCenter)
+        # a page range is numbers: left-to-right, or «٥-١٢» shows up as «١٢-٥»
+        self.range_box.setLayoutDirection(Qt.LeftToRight)
+        self.range_box.setToolTip('اكتب الصفحات اللي تريدها: ٥–١٢ أو ٣،٧. اتركه فاضي للكتاب كله.')
+        self.range_box.textChanged.connect(self.range_changed)
+        inner.addWidget(self.range_box)
+        self.range_note = label('', 'Muted', align=Qt.AlignLeft, wrap=True)
+        inner.addWidget(self.range_note)
+        side.addWidget(wanted)
         edit = QPushButton('تعديل سعر هذا الكتاب')
         edit.setObjectName('Ghost')
         edit.setFixedHeight(30)
@@ -2934,7 +3026,7 @@ class ViewerPage(QWidget):
         printer = QPushButton('طباعة الكتاب')
         printer.setObjectName('Brand')
         printer.setIcon(icons.icon('printer', 16, '#FFFFFF'))
-        printer.setToolTip('يطبع الكتاب فوراً: نسخة واحدة، وتختار طريقة الطباعة بنافذة المراجعة')
+        printer.setToolTip('يطبع الصفحات المطلوبة فوراً: نسخة واحدة، وطريقة الطباعة من الإعدادات')
         printer.clicked.connect(self.print_book)
         side.addWidget(printer)
         self.print_button = printer
@@ -2984,14 +3076,29 @@ class ViewerPage(QWidget):
         self.zoom_label.setAlignment(Qt.AlignCenter)
         toolbar.addWidget(self.zoom_label)
         toolbar.addWidget(step('plus', lambda: self.zoom(10), 42))
+        fit = QPushButton('ملاءمة')
+        fit.setObjectName('Page')
+        fit.setFixedHeight(38)
+        fit.setMinimumWidth(66)
+        fit.setCursor(Qt.PointingHandCursor)
+        fit.setToolTip('أرجّع الصفحة لحجم يشوف الكتاب كله')
+        fit.clicked.connect(self.fit)
+        toolbar.addWidget(fit)
         middle.addLayout(toolbar)
         self.stage = QLabel()
         self.stage.setAlignment(Qt.AlignCenter)
         self.stage.setStyleSheet(f'background: {app.colors["inset"]}; border-radius: 16px;')
         scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        # The page is drawn at the size it is shown and scrolled, so zooming in makes it
+        # bigger and sharper; it is never squeezed back to the window and stretched.
+        scroll.setWidgetResizable(False)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        scroll.setAlignment(Qt.AlignCenter)
         scroll.setWidget(self.stage)
+        scroll.viewport().installEventFilter(self)
+        # the range only becomes real once the page has been laid out, so the jump to
+        # the start of a zoomed page waits for it instead of firing into an empty range
+        scroll.horizontalScrollBar().rangeChanged.connect(self.start_of_page)
         self.scroll = scroll
         middle.addWidget(scroll, 1)
         box.addWidget(centre, 1)
@@ -3031,8 +3138,13 @@ class ViewerPage(QWidget):
         outer.addWidget(self.print_status)
         self.index = 0
         self.zoom_level = 100
+        self.stage_cache = {}          # the last few page images, at the sizes just asked for
+        self.fit_width = 0
+        self.scroll_home = True
         self.printing = False
         self.printing_book = None
+        self.printing_pages = 0
+        self.printing_price = None
         self.worker = None
         self.sender = None
         self.printer = None
@@ -3046,6 +3158,8 @@ class ViewerPage(QWidget):
         self.rows['grade'].setText(book['grade'])
         self.rows['sheets'].setText(f"{sheets:,} ورقة  ·  {book['pages']:,} صفحة")
         self.rows['price'].setText(money(self.app.price_for(book)))
+        self.range_box.setText('')          # a new book has its own pages, so start whole
+        self.range_changed()
         self.build_rail(book['pages'])
         QTimer.singleShot(0, self.fill_thumbs)
         if not self.printing:               # a job in flight keeps its own strip
@@ -3097,26 +3211,145 @@ class ViewerPage(QWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         QTimer.singleShot(0, self.fill_thumbs)
+        # the page is drawn to the width it has now, so a resized window redraws it sharp
+        room = max(240, self.scroll.width() - 44) if hasattr(self, 'scroll') else 0
+        if getattr(self, 'book', None) and abs(room - self.fit_width) > 2:
+            QTimer.singleShot(0, self.draw)
+
+    def eventFilter(self, watched, event):
+        """Ctrl with the wheel zooms the page, the way every viewer does it."""
+        if (watched is getattr(self.scroll, 'viewport', lambda: None)()
+                and event.type() == QEvent.Wheel
+                and event.modifiers() & Qt.ControlModifier):
+            self.zoom(10 if event.angleDelta().y() > 0 else -10)
+            return True
+        return super().eventFilter(watched, event)
 
     def draw(self):
         if not self.book:
             return
         path = self.app.catalog.path(self.book)
-        room = max(260, self.scroll.viewport().width() - 26)
-        width = int(room * self.zoom_level / 100)
-        pix = page_pixmap(path, self.index, width)
+        # Measured off the frame, not the viewport: a scrollbar that appears would
+        # otherwise shrink the page, which could hide the scrollbar again and flicker.
+        room = max(240, self.scroll.width() - 44)
+        self.fit_width = room
+        width = max(120, int(room * self.zoom_level / 100))
+        pix = self.page_image(path, self.index, width, self.devicePixelRatioF())
         if pix.isNull():
+            self.stage.setPixmap(QPixmap())
             self.stage.setText('ما تعذّر عرض الصفحة')
         else:
-            room_height = max(200, self.scroll.viewport().height() - 20)
-            shown = pix.scaled(width, room_height, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            self.stage.setPixmap(shown)
+            self.stage.setText('')
+            self.stage.setPixmap(pix)
+            shown = pix.deviceIndependentSize()
+            view = self.scroll.viewport()
+            self.stage.setFixedSize(max(int(shown.width()) + 2, view.width() - 2),
+                                    max(int(shown.height()) + 2, view.height() - 2))
         self.page_label.setText(f"{self.index + 1} / {self.book['pages']}")
         self.zoom_label.setText(f'{self.zoom_level}%')
 
+    def start_of_page(self, *_range):
+        """Top of the page and its right edge: where Arabic text begins.
+
+        Runs when the scroll range changes, which is when a zoomed page has just been
+        laid out. In this right-to-left window the horizontal maximum is the right edge.
+        """
+        if not self.scroll_home:
+            return
+        self.scroll_home = False
+        # both at their minimum: in this right-to-left window the horizontal bar counts
+        # from the right, so its minimum is the right edge of the page
+        for bar in (self.scroll.horizontalScrollBar(), self.scroll.verticalScrollBar()):
+            bar.setValue(bar.minimum())
+
+    def page_image(self, path, index, width, ratio=1.0):
+        """The page drawn at the size it will be shown, in the screen's own pixels.
+
+        The old code rendered a page about 420 px wide and let the label stretch it to
+        whatever the zoom asked for, which is why a zoomed page looked like a blown-up
+        photo. Here the page is rendered at the width it is displayed at, times the
+        screen's pixel ratio, so the text stays sharp at every zoom.
+        """
+        ratio = max(1.0, float(ratio or 1.0))
+        key = (str(path), index, int(width), round(ratio, 2))
+        if key in self.stage_cache:
+            return self.stage_cache[key]
+        pixels = max(120, min(4000, int(round(width * ratio))))
+        pix = page_pixmap(path, index, pixels, cache=False)
+        if not pix.isNull():
+            pix.setDevicePixelRatio(ratio)
+        self.stage_cache[key] = pix
+        while len(self.stage_cache) > 6:
+            self.stage_cache.pop(next(iter(self.stage_cache)))
+        return pix
+
     def zoom(self, delta):
-        self.zoom_level = min(220, max(40, self.zoom_level + delta))
+        """In or out. The step grows with the level, so a readable page is a few clicks away."""
+        self.scroll_home = True
+        if delta < 0:
+            step = -10 if self.zoom_level <= 100 else (-25 if self.zoom_level <= 200 else -50)
+        else:
+            step = 10 if self.zoom_level < 100 else (25 if self.zoom_level < 200 else 50)
+        self.zoom_level = min(400, max(40, self.zoom_level + step))
         self.draw()
+
+    def fit(self):
+        """Back to the whole page in the window."""
+        self.zoom_level = 100
+        self.scroll_home = True
+        self.draw()
+
+    # ------------------------------------------------------- what to print
+    def picked_pages(self):
+        """The pages this book will print, as indexes; the whole book when the field is empty."""
+        if not self.book:
+            return []
+        return parse_pages(self.range_box.text(), self.book['pages'])
+
+    def selection_price(self, book, picked):
+        """What printing these pages costs: the book's own price for the whole book, a
+        hand-set price still winning; the sheet rate on its own pages for a part of it."""
+        if len(picked) >= book['pages']:
+            return self.app.price_for(book)
+        sheets = papers(len(picked)) if self.app.mode == DUPLEX else len(picked)
+        return sheets * self.app.rate
+
+    def range_changed(self):
+        """Read the field as he types: what will print, on how many sheets, for how much."""
+        book = getattr(self, 'book', None)
+        if not book:
+            return
+        typed = self.range_box.text()
+        latin = typed.translate(ARABIC_DIGITS)
+        if latin != typed:
+            # Arabic-Indic digits either side of a hyphen reorder themselves on screen
+            # («١٢-٥»), so the field keeps the same numbers in the digits that read as
+            # they are typed. Nothing else about what he wrote changes.
+            self.range_box.blockSignals(True)
+            self.range_box.setText(latin)
+            self.range_box.blockSignals(False)
+        try:
+            picked = parse_pages(latin, book['pages'])
+        except PageRangeError as error:
+            self.range_box.setStyleSheet(f'QLineEdit {{ border: 1px solid {theme.GOLD}; }}')
+            self.range_note.setText(str(error))
+            return
+        self.range_box.setStyleSheet('')
+        pages = len(picked)
+        sheets = papers(pages) if self.app.mode == DUPLEX else pages
+        price = self.selection_price(book, picked)
+        # Written in words, not «5-12»: a number range beside an Arabic word reorders
+        # itself on screen, so the note says «الصفحات 5 إلى 12» with no room to misread.
+        if pages >= book['pages']:
+            head = 'الكتاب كله'
+        else:
+            blocks = page_blocks(picked)
+            if len(blocks) == 1:
+                first, last = blocks[0]
+                head = f'الصفحات {first} إلى {last}' if last > first else f'الصفحة {first}'
+            else:
+                head = 'صفحات مختارة'
+        self.range_note.setText(f'{head}\n{pages:,} صفحة · {sheets:,} ورقة · {money(price)}')
 
     def turn(self, delta):
         if not self.book:
@@ -3157,14 +3390,21 @@ class ViewerPage(QWidget):
         return printer
 
     def print_book(self):
-        """Print this book from here, with the print centre's defaults.
+        """Print the pages asked for, with the print centre's defaults.
 
-        One copy, the mode picked in the review window, the same price rule and the
-        same sales row every job writes. Nothing else opens: the job runs in this
-        window with its own progress strip.
+        One copy, the mode picked in the settings, the same price rule and the same
+        sales row every job writes. Nothing else opens: the job runs in this window
+        with its own progress strip. An empty page field prints the whole book; a
+        range prints only those pages and is priced and logged on them.
         """
         book = self.book
         if book is None or self.printing:
+            return
+        try:
+            picked = self.picked_pages()
+        except PageRangeError as error:
+            self.range_changed()            # marks the field and says what is wrong
+            self.print_status.fail(str(error))
             return
         path = self.app.catalog.path(book)
         if not Path(path).exists():
@@ -3176,20 +3416,25 @@ class ViewerPage(QWidget):
                 and not printer.printerName()):
             self.print_status.fail('ما في طابعة معرّفة على هذا الجهاز. عرّفها من ويندوز وبعدين أعد المحاولة.')
             return
+        whole = len(picked) >= book['pages']
         self.print_path = str(path)
         self.printing_book = book          # the book this job is for, even if he browses on
+        self.printing_pages = len(picked)
+        self.printing_price = self.selection_price(book, picked)
         self.printer = printer
         self.printing = True
         self.print_button.setEnabled(False)
-        pages = self.cached_pages(self.print_path)
+        # the whole book comes from the cache a previous print left; a range is its own
+        # set of pages and is rendered for this job only
+        pages = self.cached_pages(self.print_path) if whole else None
         if pages:
             self.print_status.start('الكتاب محضّر من طبعة سابقة، جاري الإرسال…')
             self.start_sending(pages)
             return
-        self.print_status.start('جاري تحضير الصفحات للطباعة…')
-        self.worker = PrintWorker(self.print_path, parent=self)
+        self.print_status.start(f'جاري تحضير {len(picked):,} صفحة للطباعة…')
+        self.worker = PrintWorker(self.print_path, parent=self, indices=None if whole else picked)
         self.worker.progress.connect(self.on_page_rendered)
-        self.worker.ready.connect(lambda pages: self.start_sending(pages, fresh=True))
+        self.worker.ready.connect(lambda pages: self.start_sending(pages, fresh=whole))
         self.worker.failed.connect(self.on_print_failed)
         self.worker.start()
 
@@ -3232,8 +3477,13 @@ class ViewerPage(QWidget):
                 self.print_status.fail('توقفت الطباعة، ويمكن طلعت بعض الصفحات.')
             return
         copies = max(1, self.printer.copyCount()) if self.printer is not None else 1
-        self.app.record_sale(self.printing_book, self.app.mode, copies=copies)
-        self.print_status.done('تم الإرسال وسُجّل الطلب في المبيعات.')
+        self.app.record_sale(self.printing_book, self.app.mode, price=self.printing_price,
+                             copies=copies, pages=self.printing_pages)
+        count = self.printing_pages or self.printing_book['pages']
+        if count < self.printing_book['pages']:
+            self.print_status.done(f'تم إرسال {count:,} صفحة وسُجّل الطلب في المبيعات.')
+        else:
+            self.print_status.done('تم الإرسال وسُجّل الطلب في المبيعات.')
 
     def on_print_failed(self, message):
         self.printing = False
@@ -3414,18 +3664,21 @@ class PrintWorker(QThread):
     ready = Signal(list)
     failed = Signal(str)
 
-    def __init__(self, path, dpi=PRINT_DPI, parent=None):
+    def __init__(self, path, dpi=PRINT_DPI, parent=None, indices=None):
         super().__init__(parent)
         self.path = str(path)
         self.dpi = dpi
+        self.indices = None if indices is None else list(indices)
         self.stopped = False
 
     def run(self):
         try:
             document = pdfium.PdfDocument(self.path)
-            total = len(document)
+            wanted = (range(len(document)) if self.indices is None
+                      else [index for index in self.indices if index < len(document)])
+            total = len(wanted) if self.indices is not None else len(document)
             pages = []
-            for index in range(total):
+            for index in wanted:
                 if self.stopped:
                     return
                 pages.append(render_page(self.path, index, self.dpi))
