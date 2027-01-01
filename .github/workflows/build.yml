@@ -57,7 +57,7 @@ jobs:
             url     = 'https://github.com/hamza-multaqa/multaqa-library/releases/latest/download/MultaqaLibrary.exe'
             sha256  = $sha
             size    = $size
-            notes   = 'أيقونة التطبيق الجديدة صارت على البرنامج: أيقونة الكمبيوتر وشريط المهام والاختصار. الباقي كله مثل ما هو.'
+            notes   = 'تعديل بسيط: صار شكل أيقونة البرنامج نفس شكل أيقونة قارئ الـPDF — زوايا مدورة. الباقي كله مثل ما هو.'
           }
           $json = ($manifest | ConvertTo-Json) + "`n"
           [System.IO.File]::WriteAllText((Join-Path $PWD 'update.json'), $json, (New-Object System.Text.UTF8Encoding($false)))
